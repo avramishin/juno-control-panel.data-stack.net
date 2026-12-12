@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Administrator sign-in · Juno Control Panel</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/juno.css">
+</head>
+<body class="login-page" data-auth-page="login">
+  <main class="login-shell">
+    <section class="login-card juno-auth-card compact-editor" aria-labelledby="login-heading">
+      <div class="juno-auth-title title-with-icon">
+        <i class="section-icon icon-lock" aria-hidden="true"></i>
+        <h1 id="login-heading">Administrator sign-in</h1>
+      </div>
+      <div class="juno-auth-content">
+        <div class="login-brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span><strong>SHIFTMARKETS</strong><small>JUNO CONTROL PANEL</small></span></div>
+        <form method="post" class="juno-form" data-auth-step="password">
+          <label>Email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+          <label>Password <input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+          <button type="submit" class="primary-button">Continue</button>
+        </form>
+        <form method="post" class="juno-form" data-auth-step="totp" hidden>
+          <label>Authenticator code <input name="totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
+          <button type="submit" class="primary-button">Sign in</button>
+        </form>
+        <form method="post" class="juno-auth-enrollment" data-auth-step="enrollment" hidden>
+          <img class="juno-qr" data-qr width="180" height="180" alt="Juno authenticator enrollment QR code">
+          <div class="juno-form">
+            <p>Scan this QR code with your authenticator app.</p>
+            <label>Authenticator code <input name="totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
+            <button type="submit" class="primary-button">Verify and sign in</button>
+          </div>
+        </form>
+        <p class="login-error" data-auth-error role="alert" hidden></p>
+      </div>
+    </section>
+  </main>
+  <script src="/js/access.js" defer></script>
+</body>
+</html>

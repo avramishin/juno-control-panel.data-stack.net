@@ -1,0 +1,60 @@
+import { Transform, Type } from "class-transformer";
+import {
+  IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, ValidateNested, ArrayMaxSize,
+} from "class-validator";
+
+export class ExchangeDto {
+  @IsString() @Length(1, 100) name!: string;
+  @IsString() @Length(1, 1024) graphql_url!: string;
+  @IsString() @Length(1, 512) api_key!: string;
+  @IsString() @Length(1, 512) api_secret!: string;
+}
+export class PageDto {
+  @Type(() => Number) @IsInt() @Min(1) @Max(10000) page = 1;
+  @Type(() => Number) @IsInt() @Min(1) @Max(100) limit = 25;
+}
+export class ListDto extends PageDto {
+  @IsOptional() @IsString() @MaxLength(100) search?: string;
+}
+export class BalanceDto {
+  @IsString() @Length(1, 100) wallet_id = "MAIN";
+}
+class OperationDto {
+  @IsUUID("4") operation_id!: string;
+}
+export class TransferDto extends OperationDto {
+  @IsString() @Length(1, 100) from_wallet_id!: string;
+  @IsString() @Length(1, 100) to_wallet_id!: string;
+  @IsString() @Length(1, 32) currency_id!: string;
+  @IsNumber() @Min(Number.MIN_VALUE) amount!: number;
+}
+export class ConversionQuoteDto {
+  @IsString() @Length(1, 32) source_currency_id!: string;
+  @IsString() @Length(1, 32) target_currency_id!: string;
+  @IsNumber() @Min(Number.MIN_VALUE) source_currency_amount!: number;
+}
+export class ConversionDto extends OperationDto {
+  @IsString() @Length(1, 128) conversion_quote_id!: string;
+  @IsString() @Length(1, 100) wallet_id!: string;
+}
+class FiatPropertyDto {
+  @Matches(/^[a-zA-Z0-9_]{1,80}$/) name!: string;
+  @IsString() @Length(1, 500) value!: string;
+}
+export class WithdrawalDto extends OperationDto {
+  @IsIn(["crypto", "fiat"]) kind!: "crypto" | "fiat";
+  @IsString() @Length(1, 128) payment_route_id!: string;
+  @IsString() @Length(1, 100) wallet_id!: string;
+  @IsNumber() @Min(Number.MIN_VALUE) amount!: number;
+  @IsOptional() @Matches(/^\d{6}$/) trader_totp?: string;
+  @IsOptional() @IsString() @Length(1, 512) crypto_address?: string;
+  @IsOptional() @IsString() @Length(1, 128) crypto_address_tag_value?: string;
+  @IsOptional() @ValidateNested({ each: true }) @Type(() => FiatPropertyDto) @ArrayMaxSize(40)
+  properties?: FiatPropertyDto[];
+}
+export class AuditQueryDto extends PageDto {
+  @IsOptional() @IsString() @MaxLength(254) email?: string;
+  @IsOptional() @IsString() @MaxLength(50) action?: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/) from?: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/) to?: string;
+}

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Set up Juno · Juno Control Panel</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/juno.css">
+</head>
+<body class="login-page" data-auth-page="setup">
+  <main class="login-shell">
+    <section class="login-card juno-auth-card compact-editor" aria-labelledby="setup-heading">
+      <div class="juno-auth-title title-with-icon">
+        <i class="section-icon icon-lock" aria-hidden="true"></i>
+        <h1 id="setup-heading">Set up Juno</h1>
+      </div>
+      <div class="juno-auth-content">
+        <div class="login-brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span><strong>SHIFTMARKETS</strong><small>JUNO CONTROL PANEL</small></span></div>
+        <ol class="juno-setup-steps" aria-label="Setup progress" role="list">
+          <li data-progress-step="exchange" aria-current="step">
+            <span class="juno-setup-step-number" aria-hidden="true">1</span>
+            <span>Link exchange</span>
+          </li>
+          <li data-progress-step="account">
+            <span class="juno-setup-step-number" aria-hidden="true">2</span>
+            <span>Create admin</span>
+          </li>
+          <li data-progress-step="totp">
+            <span class="juno-setup-step-number" aria-hidden="true">3</span>
+            <span>Set up MFA</span>
+          </li>
+        </ol>
+        <form method="post" class="juno-form juno-form-columns" data-auth-step="exchange">
+          <p class="juno-setup-instructions">Enter the API credentials for the trader account that Juno will manage.</p>
+          <label class="juno-wide-field">Exchange name <input name="name" value="Vakotrade" maxlength="100" required></label>
+          <label class="juno-wide-field">GraphQL URL <input name="graphql_url" type="url" value="https://vakotrade.cryptosrvc-dev.com/graphql" required></label>
+          <label>Trader API key <input name="api_key" type="password" autocomplete="off" maxlength="512" required></label>
+          <label>Trader API secret <input name="api_secret" type="password" autocomplete="off" maxlength="512" required></label>
+          <button type="submit" class="primary-button">Check exchange connection</button>
+        </form>
+        <form method="post" class="juno-form juno-form-columns" data-auth-step="account" hidden>
+          <p class="juno-setup-instructions">Create the first super administrator. On the next step, scan a QR code to set up MFA.</p>
+          <label class="juno-wide-field">Email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+          <label>Password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+          <label>Confirm password <input name="password_confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+          <button type="submit" class="primary-button">Continue to authenticator</button>
+        </form>
+        <form method="post" class="juno-auth-enrollment" data-auth-step="totp" aria-labelledby="setup-authenticator-heading" hidden>
+          <img class="juno-qr" data-qr width="224" height="224" alt="Juno authenticator enrollment QR code">
+          <div class="juno-form">
+            <h2 id="setup-authenticator-heading" class="juno-setup-scan" tabindex="-1" data-step-focus>Scan the QR code</h2>
+            <p class="juno-setup-scan">Open Google Authenticator or another authenticator app, add an account by scanning the code, then enter the six-digit code it shows for Juno.</p>
+            <label>Authenticator code <input name="totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
+            <button type="submit" class="primary-button">Complete setup</button>
+          </div>
+        </form>
+        <p class="login-error" data-auth-error role="alert" hidden></p>
+      </div>
+    </section>
+  </main>
+  <script src="/js/access.js" defer></script>
+</body>
+</html>

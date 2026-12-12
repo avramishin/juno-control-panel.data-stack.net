@@ -1,0 +1,222 @@
+import { BadGatewayException, BadRequestException, Body, Controller, Get, Inject, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query, Req } from "@nestjs/common";
+import type { Knex } from "knex";
+import { randomUUID } from "node:crypto";
+import { DATABASE } from "../../database/database.module";
+import { Access } from "../../auth/admin/roles";
+import type { AdminRequest } from "../../auth/admin/admin-session.guard";
+import { AuditService } from "../../audit/admin/audit.service";
+import { ExchangeService, ExchangeError, type ConnectionRow } from "../exchange.service";
+import { BALANCES, CONVERSION, CRYPTO_WITHDRAWAL, FIAT_WITHDRAWAL, LISTS, QUOTE, ROUTES, TRANSFER, WALLETS } from "../documents";
+import { BalanceDto, ConversionDto, ConversionQuoteDto, ExchangeDto, ListDto, TransferDto, WithdrawalDto } from "./dto/exchange.dto";
+import { ReconcileOperationCommand } from "./commands/reconcile-operation.command";
+import { operationResponse, SubmitOperationCommand, type OperationRow } from "./commands/submit-operation.command";
+
+interface Route {
+  payment_route_id: string;
+  name: string;
+  currency_id: string;
+  crypto_network?: string;
+  crypto_address_tag_type?: string;
+  is_active: string;
+  withdrawal_enabled: string;
+}
+interface Wallet { wallet_id: string; name: string; type: string }
+interface Quote { conversion_quote_id: string; expires_at_iso: string }
+
+@Access("read")
+@Controller("admin/v1")
+export class ExchangeAdminController {
+  /** Injects the fixed-operation exchange adapter. */
+  constructor(private readonly exchange: ExchangeService, private readonly audit: AuditService,
+    @Inject(DATABASE) private readonly database: Knex) {}
+
+  /** Returns exchange metadata used by the dashboard. */
+  @Get("exchange")
+  async settings() {
+    const { name, graphql_url, payments_mfa } = await this.exchange.connection();
+    return { name, graphql_url, payments_mfa: !!payments_mfa };
+  }
+
+  /** Validates and rotates trader credentials. */
+  @Access("manage") @Put("exchange")
+  update(@Body() input: ExchangeDto, @Req() req: AdminRequest) {
+    return this.exchange.update(input, req.actor);
+  }
+
+  /** Reads a page of recent payments. */
+  @Get("payments")
+  payments(@Query() input: ListDto) {
+    return this.list("payments", input);
+  }
+
+  /** Reads a page of recent conversions. */
+  @Get("conversions")
+  conversions(@Query() input: ListDto) {
+    return this.list("conversions", input);
+  }
+
+  /** Reads a page of closed orders. */
+  @Get("closed-orders")
+  closedOrders(@Query() input: ListDto) {
+    return this.list("closed_orders", input);
+  }
+
+  /** Returns the available trader wallets, including MAIN. */
+  @Get("wallets")
+  async wallets() {
+    const row = await this.exchange.connection();
+    const items: Wallet[] = [];
+    for (let offset = 0; offset < 1000; offset += 50) {
+      const result = await this.read<{ wallets: Wallet[] }>(row, "wallets", WALLETS, { pager: { offset, limit: 50 } });
+      items.push(...result.wallets);
+      // The exchange prepends its synthesized MAIN wallet to the first database page.
+      if (result.wallets.filter((wallet) => wallet.wallet_id !== "MAIN").length < 50) {
+        break;
+      }
+    }
+    return { items };
+  }
+
+  /** Reads the selected wallet's available and total balance. */
+  @Get("balances")
+  async balances(@Query() input: BalanceDto) {
+    const row = await this.exchange.connection();
+    return { items: await this.read(row, "accounts_balances", BALANCES, { wallet: input.wallet_id }) };
+  }
+
+  /** Returns active routes for both withdrawal types. */
+  @Access("trade") @Get("withdrawal-routes")
+  async routes() {
+    const row = await this.exchange.connection();
+    const items = [];
+    for (const kind of ["crypto", "fiat"]) {
+      for (let offset = 0; offset < 1000; offset += 50) {
+        const routes = await this.read<Route[]>(row, "payments_routes", ROUTES, { kind, pager: { limit: 50, offset } });
+        items.push(...routes.filter((route) => route.is_active === "on" && route.withdrawal_enabled !== "off")
+          .map((route) => ({ ...route, kind })));
+        if (routes.length < 50) {
+          break;
+        }
+      }
+    }
+    return { items, payments_mfa: !!row.payments_mfa };
+  }
+
+  /** Creates a quote the current operator can confirm before its exchange expiration. */
+  @Access("trade") @Post("conversion-quotes")
+  async quote(@Req() req: AdminRequest, @Body() input: ConversionQuoteDto) {
+    const row = await this.exchange.connection();
+    const source = input.source_currency_id.trim().toUpperCase();
+    const target = input.target_currency_id.trim().toUpperCase();
+    if (!source || !target || source === target) {
+      throw new BadRequestException("DISTINCT_CURRENCIES_REQUIRED");
+    }
+    const result = await this.read<Quote>(row, "create_conversion_quote", QUOTE,
+      { source, target, amount: input.source_currency_amount, reference: randomUUID() });
+    const expires_at = new Date(result.expires_at_iso);
+    if (!Number.isFinite(expires_at.getTime()) || expires_at.getTime() <= Date.now()) {
+      throw new BadGatewayException("EXCHANGE_QUOTE_EXPIRED");
+    }
+    await this.audit.recordChange(async (trx) => {
+      await trx("exchange_quotes").insert({
+        id: result.conversion_quote_id, admin_id: req.actor.id, connection_revision: row.revision, expires_at,
+      });
+      await this.audit.append(trx, req.actor, "conversion_quote", "Requested a conversion quote",
+        { quote_id: result.conversion_quote_id, source, target, amount: input.source_currency_amount });
+    });
+    return result;
+  }
+
+  /** Consumes the current operator's live quote. */
+  @Access("trade") @Post("conversions")
+  async convert(@Req() req: AdminRequest, @Body() input: ConversionDto) {
+    return new SubmitOperationCommand(this.audit, this.exchange, await this.exchange.connection(), req.actor, input.operation_id,
+      "conversion", "create_conversion_order", CONVERSION,
+      { quote: input.conversion_quote_id, wallet: input.wallet_id, reference: input.operation_id }, "conversion_id",
+      { wallet_id: input.wallet_id, quote_id: input.conversion_quote_id }, input.conversion_quote_id).exec();
+  }
+
+  /** Submits an internal transfer between two different trader wallets. */
+  @Access("trade") @Post("transfers")
+  async transfer(@Req() req: AdminRequest, @Body() input: TransferDto) {
+    if (input.from_wallet_id === input.to_wallet_id) {
+      throw new BadRequestException("DISTINCT_WALLETS_REQUIRED");
+    }
+    return new SubmitOperationCommand(this.audit, this.exchange, await this.exchange.connection(), req.actor, input.operation_id,
+      "transfer", "create_wallet_transfer", TRANSFER,
+      { from: input.from_wallet_id, to: input.to_wallet_id, currency: input.currency_id, amount: input.amount }, "transfer_id",
+      { from_wallet_id: input.from_wallet_id, to_wallet_id: input.to_wallet_id, currency_id: input.currency_id, amount: input.amount }).exec();
+  }
+
+  /** Submits a crypto or fiat withdrawal using a route currently enabled on the exchange. */
+  @Access("trade") @Post("withdrawals")
+  async withdraw(@Req() req: AdminRequest, @Body() input: WithdrawalDto) {
+    const row = await this.exchange.connection();
+    if (row.payments_mfa && !input.trader_totp) {
+      throw new BadRequestException("TRADER_AUTHENTICATOR_REQUIRED");
+    }
+    const routes = await this.read<Route[]>(row, "payments_routes", ROUTES, { kind: input.kind, route: input.payment_route_id });
+    const route = routes.find((option) => option.payment_route_id === input.payment_route_id &&
+      option.is_active === "on" && option.withdrawal_enabled !== "off");
+    if (!route) {
+      throw new BadRequestException("WITHDRAWAL_ROUTE_UNAVAILABLE");
+    }
+    const variables: Record<string, unknown> = {
+      route: route.payment_route_id, wallet: input.wallet_id, amount: input.amount,
+      totp: input.trader_totp, reference: input.operation_id,
+    };
+    if (input.kind === "crypto") {
+      if (!input.crypto_address?.trim() || (route.crypto_address_tag_type && !input.crypto_address_tag_value)) {
+        throw new BadRequestException("CRYPTO_DESTINATION_REQUIRED");
+      }
+      Object.assign(variables, { address: input.crypto_address, tag_type: route.crypto_address_tag_type, tag: input.crypto_address_tag_value });
+    } else {
+      if (!input.properties?.some(({ name }) => name === "fiat_beneficiary_name") ||
+          !input.properties?.some(({ name }) => name === "fiat_bank_iban" || name === "fiat_beneficiary_account_number")) {
+        throw new BadRequestException("FIAT_DESTINATION_REQUIRED");
+      }
+      variables.properties = input.properties;
+    }
+    return new SubmitOperationCommand(this.audit, this.exchange, row, req.actor, input.operation_id,
+      "withdrawal", `create_withdrawal_${input.kind}`, input.kind === "crypto" ? CRYPTO_WITHDRAWAL : FIAT_WITHDRAWAL, variables,
+      "payment_id", { kind: input.kind, wallet_id: input.wallet_id, currency_id: route.currency_id, amount: input.amount }).exec();
+  }
+
+  /** Returns an operator's submission status for checking after a lost response. */
+  @Access("trade") @Get("operations/:id")
+  async operation(@Req() req: AdminRequest, @Param("id", new ParseUUIDPipe({ version: "4" })) id: string) {
+    const row = await this.database<OperationRow>("exchange_operations").where({ id, admin_id: req.actor.id }).first();
+    if (!row) {
+      throw new NotFoundException("OPERATION_NOT_FOUND");
+    }
+    return operationResponse(row);
+  }
+
+  /** Checks the exchange by reference after an uncertain withdrawal or conversion. */
+  @Access("trade") @Post("operations/:id/reconcile")
+  reconcile(@Req() req: AdminRequest, @Param("id", new ParseUUIDPipe({ version: "4" })) id: string) {
+    return new ReconcileOperationCommand(this.database, this.audit, this.exchange, req.actor, id).exec();
+  }
+
+  /** Maps one-based UI paging onto array-only exchange results. */
+  private async list(field: keyof typeof LISTS, input: ListDto) {
+    const row = await this.exchange.connection();
+    const result = await this.read<unknown[]>(row, field, LISTS[field], {
+      pager: { offset: (input.page - 1) * input.limit, limit: input.limit + 1 },
+      ...(field === "payments" ? { search: input.search } : {}),
+    });
+    return { items: result.slice(0, input.limit), has_more: result.length > input.limit };
+  }
+
+  /** Converts sanitized exchange failures to protected API errors. */
+  private async read<T>(row: ConnectionRow, field: string, document: string, variables: Record<string, unknown>): Promise<T> {
+    try {
+      return await this.exchange.request<T>(row, field, document, variables);
+    } catch (error) {
+      if (error instanceof ExchangeError) {
+        throw new BadGatewayException(error.code);
+      }
+      throw error;
+    }
+  }
+}

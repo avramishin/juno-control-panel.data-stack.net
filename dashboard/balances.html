@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Balances · Juno Control Panel</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/juno.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar" data-layout="topbar"></header>
+    <main class="dashboard-workspace" data-dashboard-window="balances" data-window-module="/js/workspace.js">
+      <section class="dashboard-window" aria-labelledby="balances-title">
+        <header class="dashboard-window-header">
+          <div class="title-with-icon panel-title">
+            <i class="section-icon icon-assets" aria-hidden="true"></i>
+            <h1 id="balances-title" data-window-title tabindex="0"
+                title="Drag to move or use the arrow keys"
+                aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown">Balances</h1>
+          </div>
+          <a class="details-button" href="/" data-close-window aria-label="Close Balances">
+            <i class="button-icon icon-close" aria-hidden="true"></i>
+          </a>
+        </header>
+        <div class="dashboard-window-content" data-content></div>
+      </section>
+    </main>
+    <footer class="footer" data-layout="footer"></footer>
+  </div>
+  <script src="/js/session.js" defer></script>
+  <script src="/js/dashboard-toast.js" defer></script>
+  <script src="/js/date-range.js" defer></script>
+  <script src="/js/table-actions.js" defer></script>
+  <script src="/js/icon-select.js" defer></script>
+  <script src="/js/layout.js" defer></script>
+  <script src="/js/dashboard-window.js" type="module"></script>
+</body>
+</html>
