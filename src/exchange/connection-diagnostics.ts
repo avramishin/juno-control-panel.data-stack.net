@@ -29,6 +29,29 @@ export interface ConnectionDiagnostic {
 
 const knownGraphqlCodes = new Set(["BAD_REQUEST", "BAD_USER_INPUT", "FORBIDDEN", "INTERNAL_SERVER_ERROR", "UNAUTHENTICATED"]);
 
+/** Returns the exchange's GraphQL messages with credentials and sensitive input removed. */
+export function exchangeMessages(errors: ReadonlyArray<{ message: unknown }>,
+  sensitive: ReadonlyArray<string | undefined>): string {
+  const values = sensitive.filter((value): value is string => !!value);
+  const redactions = [...new Set(values.flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]))]
+    .sort((a, b) => b.length - a.length);
+  const messages = new Set<string>();
+  for (const { message } of errors) {
+    if (typeof message !== "string") {
+      continue;
+    }
+    let safe = message;
+    for (const value of redactions) {
+      safe = safe.replaceAll(value, "[redacted]");
+    }
+    safe = safe.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+    if (safe) {
+      messages.add(safe);
+    }
+  }
+  return [...messages].join(" · ").slice(0, 1000);
+}
+
 /** Classifies an upstream failure without retaining the request or the raw response. */
 export function connectionDiagnostic(error: unknown): ConnectionDiagnostic {
   if (error instanceof ClientError) {

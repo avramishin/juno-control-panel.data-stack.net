@@ -184,7 +184,7 @@
       document.addEventListener("pointerdown", closeOutside);
       window.addEventListener("resize", positionMenu);
       window.addEventListener("scroll", positionAfterScroll, true);
-      workspace?.addEventListener("dashboard-window-close", close);
+      workspace?.addEventListener("dashboard-window-hide", close);
       dialog?.addEventListener("close", close);
       highlight(Math.max(0, choices.indexOf(select.selectedOptions[0])));
     }
@@ -272,7 +272,7 @@
       document.removeEventListener("pointerdown", closeOutside);
       window.removeEventListener("resize", positionMenu);
       window.removeEventListener("scroll", positionAfterScroll, true);
-      workspace?.removeEventListener("dashboard-window-close", close);
+      workspace?.removeEventListener("dashboard-window-hide", close);
       dialog?.removeEventListener("close", close);
     }
 

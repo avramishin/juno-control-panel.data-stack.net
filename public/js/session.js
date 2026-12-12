@@ -26,6 +26,7 @@
     if (!response.ok) {
       const error = new Error(Array.isArray(result.message) ? result.message[0] : result.message ?? "Request failed");
       error.status = response.status;
+      error.code = result.code;
       throw error;
     }
     return result;

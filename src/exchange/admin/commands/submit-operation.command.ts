@@ -73,6 +73,7 @@ export class SubmitOperationCommand {
 
     let status: number = SUBMISSION.unknown;
     let exchangeId: string | null = null;
+    let failure: ExchangeError | undefined;
     try {
       const result = await this.exchange.request<Record<string, string>>(this.row, this.field, this.document, this.variables, this.id);
       if (typeof result[this.identifier] === "string" && result[this.identifier]) {
@@ -80,8 +81,11 @@ export class SubmitOperationCommand {
         status = SUBMISSION.submitted;
       }
     } catch (error) {
-      if (error instanceof ExchangeError && !error.uncertain) {
-        status = error.code === "TRADER_AUTHENTICATOR_REQUIRED" ? SUBMISSION.trader_authenticator_required : SUBMISSION.rejected;
+      if (error instanceof ExchangeError) {
+        failure = error;
+        if (!error.uncertain) {
+          status = error.code === "TRADER_AUTHENTICATOR_REQUIRED" ? SUBMISSION.trader_authenticator_required : SUBMISSION.rejected;
+        }
       }
     }
     const result = await this.audit.recordChange(async (trx) => {
@@ -92,6 +96,6 @@ export class SubmitOperationCommand {
         { ...response, ...this.details });
       return response;
     });
-    return result;
+    return failure ? { ...result, failure: failure.getResponse() } : result;
   }
 }

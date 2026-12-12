@@ -6,6 +6,12 @@ const navigation_resize = new ResizeObserver(refreshWindows);
 navigation_resize.observe(topbar);
 window.addEventListener("resize", refreshWindows);
 
+/** Returns the bottom of the desktop work area above the taskbar. */
+export function dashboardBottom() {
+  return document.querySelector("[data-window-taskbar]")?.getBoundingClientRect().top ??
+    document.documentElement.clientHeight;
+}
+
 /** Rechecks open window positions when the available viewport changes. */
 function refreshWindows() {
   for (const refresh of windows) {
@@ -140,7 +146,7 @@ export function attachWindowMovement(workspace, panel = workspace.querySelector(
     const min_x = 8 - left;
     const min_y = Math.max(8, topbar.getBoundingClientRect().bottom + 6) - top;
     const max_x = document.documentElement.clientWidth - 8 - left - bounds.width;
-    const max_y = document.documentElement.clientHeight - 8 - top - bounds.height;
+    const max_y = dashboardBottom() - 8 - top - bounds.height;
     x = Math.max(min_x, Math.min(next_x, max_x));
     y = Math.max(min_y, Math.min(next_y, max_y));
     panel.style.setProperty("--dashboard-window-offset-x", `${x}px`);

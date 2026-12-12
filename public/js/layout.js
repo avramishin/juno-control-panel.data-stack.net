@@ -23,12 +23,7 @@
   /** Mounts shared fragments and updates navigation for this page. */
   async function initializeLayout() {
     const topbar = document.querySelector('[data-layout="topbar"]');
-    const footer = document.querySelector('[data-layout="footer"]');
-
-    await Promise.all([
-      load_fragment(topbar, "/partials/topbar.html"),
-      load_fragment(footer, "/partials/footer.html"),
-    ]);
+    await load_fragment(topbar, "/partials/topbar.html");
 
     const current_path = normalize_path(location.pathname);
     for (const link of document.querySelectorAll(".topnav a")) {
@@ -55,11 +50,6 @@
     });
     document.addEventListener("click", openWorkWindow);
 
-    const footer_label = footer?.querySelector("[data-footer-label]");
-    if (footer_label) {
-      footer_label.textContent =
-        footer.dataset.footerLabel || "ADMIN SESSION ACTIVE";
-    }
   }
 
   /** Opens work-window links in the dashboard and preserves native modified-click behavior. */

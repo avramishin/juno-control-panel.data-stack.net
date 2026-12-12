@@ -5,9 +5,9 @@ import { DATABASE } from "../../database/database.module";
 import { Access } from "../../auth/admin/roles";
 import type { AdminRequest } from "../../auth/admin/admin-session.guard";
 import { AuditService } from "../../audit/admin/audit.service";
-import { ExchangeService, ExchangeError, type ConnectionRow } from "../exchange.service";
+import { ExchangeService } from "../exchange.service";
 import { BALANCES, CONVERSION, CRYPTO_WITHDRAWAL, FIAT_WITHDRAWAL, LISTS, QUOTE, ROUTES, TRANSFER, WALLETS } from "../documents";
-import { BalanceDto, ConversionDto, ConversionQuoteDto, ExchangeDto, ListDto, TransferDto, WithdrawalDto } from "./dto/exchange.dto";
+import { BalanceDto, ConversionDto, ConversionListDto, ConversionQuoteDto, ExchangeDto, ListDto, TransferDto, WithdrawalDto } from "./dto/exchange.dto";
 import { ReconcileOperationCommand } from "./commands/reconcile-operation.command";
 import { operationResponse, SubmitOperationCommand, type OperationRow } from "./commands/submit-operation.command";
 
@@ -46,13 +46,20 @@ export class ExchangeAdminController {
   /** Reads a page of recent payments. */
   @Get("payments")
   payments(@Query() input: ListDto) {
-    return this.list("payments", input);
+    return this.list("payments", input, { search: input.search });
   }
 
   /** Reads a page of recent conversions. */
   @Get("conversions")
-  conversions(@Query() input: ListDto) {
-    return this.list("conversions", input);
+  conversions(@Query() input: ConversionListDto) {
+    const { from, to, search } = input;
+    if (from && to && Date.parse(from) > Date.parse(to)) {
+      throw new BadRequestException("From must be earlier than or equal to To.");
+    }
+    return this.list("conversions", input, {
+      search: search?.trim() || undefined,
+      dateRange: from || to ? { time_from: from, time_to: to } : undefined,
+    });
   }
 
   /** Reads a page of closed orders. */
@@ -67,7 +74,7 @@ export class ExchangeAdminController {
     const row = await this.exchange.connection();
     const items: Wallet[] = [];
     for (let offset = 0; offset < 1000; offset += 50) {
-      const result = await this.read<{ wallets: Wallet[] }>(row, "wallets", WALLETS, { pager: { offset, limit: 50 } });
+      const result = await this.exchange.request<{ wallets: Wallet[] }>(row, "wallets", WALLETS, { pager: { offset, limit: 50 } });
       items.push(...result.wallets);
       // The exchange prepends its synthesized MAIN wallet to the first database page.
       if (result.wallets.filter((wallet) => wallet.wallet_id !== "MAIN").length < 50) {
@@ -81,7 +88,7 @@ export class ExchangeAdminController {
   @Get("balances")
   async balances(@Query() input: BalanceDto) {
     const row = await this.exchange.connection();
-    return { items: await this.read(row, "accounts_balances", BALANCES, { wallet: input.wallet_id }) };
+    return { items: await this.exchange.request(row, "accounts_balances", BALANCES, { wallet: input.wallet_id }) };
   }
 
   /** Returns active routes for both withdrawal types. */
@@ -91,7 +98,7 @@ export class ExchangeAdminController {
     const items = [];
     for (const kind of ["crypto", "fiat"]) {
       for (let offset = 0; offset < 1000; offset += 50) {
-        const routes = await this.read<Route[]>(row, "payments_routes", ROUTES, { kind, pager: { limit: 50, offset } });
+        const routes = await this.exchange.request<Route[]>(row, "payments_routes", ROUTES, { kind, pager: { limit: 50, offset } });
         items.push(...routes.filter((route) => route.is_active === "on" && route.withdrawal_enabled !== "off")
           .map((route) => ({ ...route, kind })));
         if (routes.length < 50) {
@@ -105,14 +112,22 @@ export class ExchangeAdminController {
   /** Creates a quote the current operator can confirm before its exchange expiration. */
   @Access("trade") @Post("conversion-quotes")
   async quote(@Req() req: AdminRequest, @Body() input: ConversionQuoteDto) {
-    const row = await this.exchange.connection();
     const source = input.source_currency_id.trim().toUpperCase();
     const target = input.target_currency_id.trim().toUpperCase();
     if (!source || !target || source === target) {
       throw new BadRequestException("DISTINCT_CURRENCIES_REQUIRED");
     }
-    const result = await this.read<Quote>(row, "create_conversion_quote", QUOTE,
-      { source, target, amount: input.source_currency_amount, reference: randomUUID() });
+    const hasSellAmount = input.source_currency_amount !== undefined;
+    const hasBuyAmount = input.target_currency_amount !== undefined;
+    if (hasSellAmount === hasBuyAmount) {
+      throw new BadRequestException("Specify either a sell amount or a buy amount.");
+    }
+    const amount = hasSellAmount
+      ? { sellAmount: input.source_currency_amount }
+      : { buyAmount: input.target_currency_amount };
+    const row = await this.exchange.connection();
+    const result = await this.exchange.request<Quote>(row, "create_conversion_quote", QUOTE,
+      { source, target, ...amount, reference: randomUUID() });
     const expires_at = new Date(result.expires_at_iso);
     if (!Number.isFinite(expires_at.getTime()) || expires_at.getTime() <= Date.now()) {
       throw new BadGatewayException("EXCHANGE_QUOTE_EXPIRED");
@@ -122,7 +137,8 @@ export class ExchangeAdminController {
         id: result.conversion_quote_id, admin_id: req.actor.id, connection_revision: row.revision, expires_at,
       });
       await this.audit.append(trx, req.actor, "conversion_quote", "Requested a conversion quote",
-        { quote_id: result.conversion_quote_id, source, target, amount: input.source_currency_amount });
+        { quote_id: result.conversion_quote_id, source, target, amount: amount.sellAmount ?? amount.buyAmount,
+          amount_side: hasSellAmount ? "sell" : "buy" });
     });
     return result;
   }
@@ -155,7 +171,7 @@ export class ExchangeAdminController {
     if (row.payments_mfa && !input.trader_totp) {
       throw new BadRequestException("TRADER_AUTHENTICATOR_REQUIRED");
     }
-    const routes = await this.read<Route[]>(row, "payments_routes", ROUTES, { kind: input.kind, route: input.payment_route_id });
+    const routes = await this.exchange.request<Route[]>(row, "payments_routes", ROUTES, { kind: input.kind, route: input.payment_route_id });
     const route = routes.find((option) => option.payment_route_id === input.payment_route_id &&
       option.is_active === "on" && option.withdrawal_enabled !== "off");
     if (!route) {
@@ -199,24 +215,12 @@ export class ExchangeAdminController {
   }
 
   /** Maps one-based UI paging onto array-only exchange results. */
-  private async list(field: keyof typeof LISTS, input: ListDto) {
+  private async list(field: keyof typeof LISTS, input: ListDto, filters: Record<string, unknown> = {}) {
     const row = await this.exchange.connection();
-    const result = await this.read<unknown[]>(row, field, LISTS[field], {
+    const result = await this.exchange.request<unknown[]>(row, field, LISTS[field], {
       pager: { offset: (input.page - 1) * input.limit, limit: input.limit + 1 },
-      ...(field === "payments" ? { search: input.search } : {}),
+      ...filters,
     });
     return { items: result.slice(0, input.limit), has_more: result.length > input.limit };
-  }
-
-  /** Converts sanitized exchange failures to protected API errors. */
-  private async read<T>(row: ConnectionRow, field: string, document: string, variables: Record<string, unknown>): Promise<T> {
-    try {
-      return await this.exchange.request<T>(row, field, document, variables);
-    } catch (error) {
-      if (error instanceof ExchangeError) {
-        throw new BadGatewayException(error.code);
-      }
-      throw error;
-    }
   }
 }

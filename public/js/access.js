@@ -10,6 +10,92 @@
   let exchange;
   let enrollment;
 
+  /** Renders six cells over the native OTP input and submits complete codes automatically. */
+  function enhanceOtp(form, input) {
+    const length = input.maxLength;
+    const button = form.querySelector('button[type="submit"]');
+    const control = document.createElement("span");
+    const hint = document.createElement("span");
+    control.className = "juno-otp";
+    hint.className = "juno-otp-status";
+    hint.setAttribute("role", "status");
+    input.before(control);
+    input.classList.add("juno-otp-input");
+    control.append(input);
+    const cells = [];
+    for (let index = 0; index < length; index++) {
+      const cell = document.createElement("span");
+      cell.setAttribute("aria-hidden", "true");
+      cell.className = "juno-otp-cell";
+      control.append(cell);
+      cells.push(cell);
+    }
+    control.closest("label").after(hint);
+    button.hidden = true;
+    input.addEventListener("input", update);
+    input.addEventListener("paste", paste);
+    input.addEventListener("focus", paint);
+    input.addEventListener("keyup", paint);
+    input.addEventListener("select", paint);
+    input.addEventListener("click", positionCaret);
+
+    /** Keeps the digit cells and focus indicator in sync with the input value and selection. */
+    function paint() {
+      const active = Math.min(input.selectionStart ?? input.value.length, length - 1);
+      for (let index = 0; index < length; index++) {
+        cells[index].textContent = input.value[index] ?? "";
+        cells[index].toggleAttribute("data-active", index === active);
+      }
+    }
+
+    /** Submits once six digits are present, including when a browser fills the native input. */
+    function update() {
+      const digits = input.value.replace(/\D/g, "").slice(0, length);
+      if (input.value !== digits) {
+        input.value = digits;
+      }
+      paint();
+      if (digits.length === length && !button.disabled) {
+        form.requestSubmit(button);
+      }
+    }
+
+    /** Accepts full codes with separators and uses the native selection for partial pastes. */
+    function paste(event) {
+      const digits = event.clipboardData?.getData("text").replace(/\D/g, "");
+      event.preventDefault();
+      if (!digits || input.readOnly) {
+        return;
+      }
+      if (digits.length >= length) {
+        input.value = digits.slice(0, length);
+      } else {
+        input.setRangeText(digits, input.selectionStart, input.selectionEnd, "end");
+      }
+      update();
+    }
+
+    /** Moves the native caret to the clicked visual cell. */
+    function positionCaret(event) {
+      if (event.detail === 1) {
+        const index = cells.findIndex((cell) => event.clientX <= cell.getBoundingClientRect().right);
+        const position = index < 0 ? length : index;
+        input.setSelectionRange(position, position);
+      }
+      paint();
+    }
+
+    /** Updates the verification feedback and clears the code when its request ends. */
+    return (pending) => {
+      input.readOnly = pending;
+      hint.textContent = pending ? "Verifying code…" : "";
+      if (!pending) {
+        input.value = "";
+      }
+      paint();
+    };
+  }
+
   /** Shows the current stage and focuses its instructions or first field. */
   function show(step, qr) {
     for (const item of progress) {
@@ -101,16 +187,22 @@
   }
 
   /** Disables duplicate submissions and presents a safe workflow error. */
-  async function submit(event) {
+  async function submit(event, setOtpPending) {
     event.preventDefault();
     const form = event.currentTarget;
-    const button = form.querySelector("button");
+    const button = form.querySelector('button[type="submit"]');
+    if (button.disabled) {
+      return;
+    }
     button.disabled = true;
+    setOtpPending?.(true);
     alert.hidden = true;
+    let failed = false;
     try {
       await advance(form.dataset.authStep, Object.fromEntries(new FormData(form)));
       form.reset();
     } catch (error) {
+      failed = true;
       const messages = {
         INVALID_CREDENTIALS: "Email or password is incorrect.",
         INVALID_AUTHENTICATOR_CODE: "The authenticator code is invalid or was already used. Try the next code.",
@@ -121,11 +213,14 @@
         PASSWORDS_DO_NOT_MATCH: "The passwords do not match.",
         TOO_MANY_ATTEMPTS: "Too many attempts. Try again in ten minutes.",
       };
-      alert.textContent = messages[error.message] || (error.status === 404 && page === "setup"
-        ? "An administrator already exists. Open the sign-in page." : error.message);
-      alert.hidden = false;
+      window.DashboardToast.error(messages[error.message] || (error.status === 404 && page === "setup"
+        ? "An administrator already exists. Open the sign-in page." : error.message));
     } finally {
+      setOtpPending?.(false);
       button.disabled = false;
+      if (failed && setOtpPending) {
+        form.elements.namedItem("totp").focus();
+      }
     }
   }
 
@@ -139,6 +234,9 @@
     }
   }
   for (const form of forms) {
-    form.addEventListener("submit", submit);
+    const otp = form.elements.namedItem("totp");
+    const setOtpPending = otp ? enhanceOtp(form, otp) : undefined;
+    /** Uses one submit handler for manual wizard steps and automatic OTP verification. */
+    form.addEventListener("submit", (event) => submit(event, setOtpPending));
   }
 })();

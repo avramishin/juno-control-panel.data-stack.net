@@ -2,23 +2,34 @@
 (() => {
   "use strict";
 
-  const separators = { 2: ".", 4: ".", 8: " ", 10: ":", 12: ":" };
-  const format = "DD.MM.YYYY HH:MM:SS";
+  const separators = { 4: "-", 6: "-", 8: " ", 10: ":", 12: ":" };
+  const format = "YYYY-MM-DD HH:MM:SS";
 
-  /** Applies the Worker Logs input behavior to the form's From and To fields. */
+  /** Applies the shared date-time format and mask to the From and To fields. */
   function attach(form) {
     const from = form.elements.namedItem("from");
     const to = form.elements.namedItem("to");
     for (const input of [from, to]) {
+      input.placeholder = format;
       input.addEventListener("input", maskInput);
       input.addEventListener("keydown", skipSeparator);
     }
 
     /** Replaces local form values with UTC ISO bounds and preserves open ends. */
     function writeQuery(query, focus_invalid = true) {
-      const start = readBound(from, "From", focus_invalid);
-      const end = readBound(to, "To", focus_invalid);
-      if (start && end && start > end) {
+      const start = readBound(from);
+      const end = readBound(to);
+      const reversed = start != null && end != null && start > end;
+      from.setAttribute("aria-invalid", String(start === undefined));
+      to.setAttribute("aria-invalid", String(end === undefined || reversed));
+      if (start === undefined || end === undefined) {
+        const invalid = start === undefined ? from : to;
+        if (focus_invalid) {
+          invalid.focus();
+        }
+        throw new Error(`Enter a valid ${invalid === from ? "From" : "To"} date and time (${format}).`);
+      }
+      if (reversed) {
         if (focus_invalid) {
           to.focus();
         }
@@ -45,32 +56,29 @@
     return { setBounds, writeQuery };
   }
 
-  /** Parses one optional local bound and focuses invalid input when requested. */
-  function readBound(input, label, focus_invalid) {
+  /** Parses a local bound, distinguishing an empty field from an invalid value. */
+  function readBound(input) {
     const value = input.value.trim();
     if (!value) {
       return null;
     }
-    const match = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}:\d{2}:\d{2})$/.exec(value);
-    if (match && match[3] !== "0000") {
-      const [, day, month, year, clock] = match;
-      const date = new Date(`${year}-${month}-${day}T${clock}`);
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value) && !value.startsWith("0000-")) {
+      const date = new Date(value.replace(" ", "T"));
       if (Number.isFinite(date.getTime()) && formatLocalDate(date) === value) {
         return date;
       }
     }
-    if (focus_invalid) {
-      input.focus();
-    }
-    throw new Error(`Enter a valid ${label} date and time (${format}).`);
+    return undefined;
   }
 
   /** Formats a Date in local time to detect normalized dates or skipped clock times. */
   function formatLocalDate(date) {
-    return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-      .toISOString()
-      .slice(0, 19)
-      .replace(/^(\d{4})-(\d{2})-(\d{2})T/, "$3.$2.$1 ");
+    return formatUtcDate(new Date(date.getTime() - date.getTimezoneOffset() * 60_000));
+  }
+
+  /** Formats a Date as a UTC timestamp with second precision. */
+  function formatUtcDate(date) {
+    return date.toISOString().slice(0, 19).replace("T", " ");
   }
 
   /** Inserts separators into the typed or pasted date-time digits. */
@@ -114,16 +122,16 @@
     }
     if (
       event.key === "Backspace" &&
-      /[. :]/.test(value.charAt(selectionStart - 1))
+      /[- :]/.test(value.charAt(selectionStart - 1))
     ) {
       input.setSelectionRange(selectionStart - 1, selectionStart - 1);
     } else if (
       event.key === "Delete" &&
-      /[. :]/.test(value.charAt(selectionStart))
+      /[- :]/.test(value.charAt(selectionStart))
     ) {
       input.setSelectionRange(selectionStart + 1, selectionStart + 1);
     }
   }
 
-  window.DashboardDateRange = { attach };
+  window.DashboardDateRange = { attach, formatUtcDate };
 })();

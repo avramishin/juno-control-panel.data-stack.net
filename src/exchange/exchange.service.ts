@@ -8,7 +8,7 @@ import { DATABASE } from "../database/database.module";
 import { AuditService } from "../audit/admin/audit.service";
 import type { Actor } from "../auth/admin/admin-session.service";
 import type { ExchangeDto } from "./admin/dto/exchange.dto";
-import { connectionDiagnostic, describeConnectionFailure, type ConnectionDiagnostic } from "./connection-diagnostics";
+import { connectionDiagnostic, describeConnectionFailure, exchangeMessages, type ConnectionDiagnostic } from "./connection-diagnostics";
 
 export interface ConnectionRow {
   id: number;
@@ -24,10 +24,11 @@ interface Credential {
   token: string;
   expires: number;
 }
-export class ExchangeError extends Error {
-  /** Carries an allowlisted failure classification without upstream payloads. */
-  constructor(readonly code: string, readonly uncertain: boolean, readonly diagnostic?: ConnectionDiagnostic) {
-    super(code);
+export class ExchangeError extends BadGatewayException {
+  /** Carries the exchange's redacted message and a stable code for workflow decisions. */
+  constructor(readonly code: string, readonly uncertain: boolean, readonly diagnostic?: ConnectionDiagnostic,
+    readonly upstreamMessage?: string) {
+    super({ code, message: upstreamMessage || (diagnostic ? describeConnectionFailure(diagnostic) : code) });
   }
 }
 type Variables = Record<string, unknown>;
@@ -69,17 +70,20 @@ export class ExchangeService {
       throw new BadRequestException("EXCHANGE_NAME_REQUIRED");
     }
     const check = { check_id: randomUUID(), exchange_origin: new URL(graphql_url).origin };
+    /** Redacts candidate credentials from errors after sign-in as well. */
+    const credentials = () => [input.api_key, input.api_secret];
     let step = "service_signin_v2";
     try {
       const session = await this.signIn(graphql_url, input.api_key, input.api_secret);
       step = "whoami";
-      const identity = await this.send<{ user_id: string; role: string }>(graphql_url, "whoami", "query { whoami { user_id role } }", {}, session.token);
+      const identity = await this.send<{ user_id: string; role: string }>(graphql_url, "whoami", "query { whoami { user_id role } }",
+        {}, session.token, {}, undefined, credentials);
       if (identity.role !== "trader" || !identity.user_id) {
         throw new ExchangeError("TRADER_KEY_REQUIRED", false, { reason: "TRADER_KEY_REQUIRED" });
       }
       step = "wallets";
       const wallets = await this.send<{ wallets: Array<{ wallet_id: string }> }>(graphql_url, "wallets",
-        "query { wallets(pager: {limit: 1}) { wallets { wallet_id } } }", {}, session.token);
+        "query { wallets(pager: {limit: 1}) { wallets { wallet_id } } }", {}, session.token, {}, undefined, credentials);
       if (!wallets.wallets.some(({ wallet_id }) => wallet_id === "MAIN")) {
         throw new ExchangeError("MAIN_WALLET_UNAVAILABLE", false, { reason: "MAIN_WALLET_UNAVAILABLE" });
       }
@@ -109,7 +113,8 @@ export class ExchangeService {
         check_id: check.check_id,
         step,
         reason: diagnostic.reason,
-        message: `${describeConnectionFailure(diagnostic)} Step: ${step}. Reference: ${check.check_id}.`,
+        message: `${(error instanceof ExchangeError && error.upstreamMessage) ||
+          describeConnectionFailure(diagnostic)} Step: ${step}. Reference: ${check.check_id}.`,
       };
       if (diagnostic.reason === "TRADER_KEY_REQUIRED" || diagnostic.reason === "MAIN_WALLET_UNAVAILABLE") {
         throw new BadRequestException(response);
@@ -161,7 +166,8 @@ export class ExchangeService {
           .update(AESUtils.decrypt(this.key, row.api_secret_encrypted)).digest("hex"),
       };
     }
-    return this.send<T>(row.graphql_url, field, document, variables, authorization, headers, signed);
+    return this.send<T>(row.graphql_url, field, document, variables, authorization, headers, signed,
+      () => [AESUtils.decrypt(this.key, row.api_key_encrypted), AESUtils.decrypt(this.key, row.api_secret_encrypted)]);
   }
 
   /** Returns a reusable exchange bearer token for this connection revision. */
@@ -204,8 +210,9 @@ export class ExchangeService {
 
   /** Signs the exact outbound JSON bytes and strips sensitive upstream error payloads. */
   private async send<T>(url: string, field: string, document: string, variables: Variables, bearer?: string,
-    headers: Record<string, string> = {}, signed?: { nonce: string; key: string }): Promise<T> {
+    headers: Record<string, string> = {}, signed?: { nonce: string; key: string }, credentials?: () => string[]): Promise<T> {
     const destination = exchangeUrl(url);
+    let signature: string | undefined;
     const client = new GraphQLClient(destination, {
       headers: { ...headers, ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
       signal: AbortSignal.timeout(15_000),
@@ -214,7 +221,8 @@ export class ExchangeService {
         const requestHeaders = new Headers(init?.headers);
         if (signed) {
           requestHeaders.set("X-Nonce", signed.nonce);
-          requestHeaders.set("X-Signature", createHmac("sha256", signed.key).update(String(init?.body) + signed.nonce).digest("hex"));
+          signature = createHmac("sha256", signed.key).update(String(init?.body) + signed.nonce).digest("hex");
+          requestHeaders.set("X-Signature", signature);
         }
         return fetch(target, { ...init, headers: requestHeaders, redirect: "error" });
       },
@@ -231,16 +239,23 @@ export class ExchangeService {
       }
       const diagnostic = connectionDiagnostic(error);
       if (error instanceof ClientError) {
-        const message = error.response.errors?.[0]?.message ?? "";
+        const errors = error.response.errors ?? [];
+        const message = errors.map(({ message }) => message).join(" ");
+        const privateInputs = [variables.key, variables.secret, variables.totp, variables.address, variables.tag,
+          ...(Array.isArray(variables.properties) ? variables.properties.map((property) => property.value) : [])];
+        const upstreamMessage = errors.length ? exchangeMessages(errors, [
+          bearer, signature, ...(credentials?.() ?? []), ...privateInputs.filter((value) => typeof value === "string"),
+        ]) : undefined;
         if (/Missing MFA token|invalid MFA token|invalid TOTP|MFA token is invalid|MFA.*incorrect/i.test(message)) {
-          throw new ExchangeError("TRADER_AUTHENTICATOR_REQUIRED", false, diagnostic);
+          throw new ExchangeError("TRADER_AUTHENTICATOR_REQUIRED", false, diagnostic, upstreamMessage);
         }
         if (/ERR_DUPLICATE_REQUEST/i.test(message)) {
-          throw new ExchangeError("EXCHANGE_OUTCOME_UNKNOWN", true, diagnostic);
+          throw new ExchangeError("EXCHANGE_OUTCOME_UNKNOWN", true, diagnostic, upstreamMessage);
         }
         if (!signed || /graphql validation|cannot query field|unknown argument/i.test(message)) {
-          throw new ExchangeError("EXCHANGE_REQUEST_REJECTED", false, diagnostic);
+          throw new ExchangeError("EXCHANGE_REQUEST_REJECTED", false, diagnostic, upstreamMessage);
         }
+        throw new ExchangeError("EXCHANGE_OUTCOME_UNKNOWN", true, diagnostic, upstreamMessage);
       }
       throw new ExchangeError("EXCHANGE_OUTCOME_UNKNOWN", true, diagnostic);
     }

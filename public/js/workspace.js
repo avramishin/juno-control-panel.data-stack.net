@@ -1,5 +1,6 @@
 import { attachWindowMovement } from "./dashboard-window-movement.js";
 import { attachColumnResize } from "./dashboard-resize.js";
+import { attachAutocomplete } from "./dashboard-autocomplete.js";
 
 const api = (...args) => window.AdminSession.api(...args);
 const roles = [
@@ -8,14 +9,15 @@ const roles = [
   ["super_admin", "Super admin", "icon-lock"],
 ];
 const pageSize = 25;
+let nextConversionFormId = 0;
 const columns = {
   payments: [["created_at_iso", "Time (UTC)"], ["payment_id", "Payment", "stretch"], ["type", "Type"], ["currency_id", "Currency"],
     ["amount", "Amount", "number"], ["fee_amount", "Fee", "number"], ["wallet_id", "Wallet"], ["status", "Status"]],
   balances: [["currency_id", "Currency"], ["free_balance", "Available", "number"],
     ["exposed_balance", "Exposed", "number"], ["total_balance", "Total", "number"]],
-  conversions: [["created_at_iso", "Time (UTC)"], ["conversion_id", "Conversion", "stretch"], ["source_currency_id", "From"],
+  conversions: [["created_at_iso", "Time (UTC)"], ["source_currency_id", "From"],
     ["source_currency_amount", "Amount sent", "number"], ["target_currency_id", "To"], ["target_currency_amount", "Amount received", "number"],
-    ["wallet_id", "Wallet"], ["status", "Status"]],
+    ["wallet_id", "Wallet", "stretch"], ["status", "Status", "conversion-status"]],
   orders: [["created_at_iso", "Time (UTC)"], ["order_id", "Order", "stretch"], ["instrument_id", "Instrument"], ["side", "Side"],
     ["type", "Type"], ["quantity", "Quantity", "number"], ["price", "Price", "number"], ["wallet_id", "Wallet"], ["status", "Status"]],
   tickers: [["instrument_id", "Instrument"], ["name", "Name", "label"], ["ask", "Ask", "number"], ["bid", "Bid", "number"],
@@ -44,6 +46,14 @@ function button(label, icon, className = "ghost-button", type = "button") {
   graphic.setAttribute("aria-hidden", "true");
   element.append(graphic, label);
   return element;
+}
+
+/** Creates a compact dashboard toolbar button with an accessible action label. */
+function toolbarButton(label, icon, className = "ghost-button") {
+  const control = button("", icon, `${className} dashboard-window-toolbar-button`);
+  control.setAttribute("aria-label", label);
+  control.title = label;
+  return control;
 }
 
 /** Creates a visible form label containing its associated input. */
@@ -91,7 +101,8 @@ function toolbar(parent) {
 
 /** Applies the same alignment and width policy to a column's header and cells. */
 function tableCell(tag, key, kind) {
-  const classes = kind === "number" ? "table-compact table-number" : kind ? "" : "table-compact";
+  const classes = kind === "number" ? "table-compact table-number" :
+    kind === "label" || kind === "stretch" ? "" : "table-compact";
   const cell = node(tag, classes);
   cell.dataset.column = key;
   return cell;
@@ -113,6 +124,7 @@ function table(parent, definitions, rowAction) {
   if (rowAction) {
     const heading = node("th", "table-actions-column");
     heading.setAttribute("aria-label", "Actions");
+    heading.scope = "col";
     row.append(heading);
   }
   const body = table.createTBody();
@@ -128,8 +140,14 @@ function table(parent, definitions, rowAction) {
       for (const [key, , kind] of definitions) {
         const cell = tableCell("td", key, kind);
         const value = display(item[key], key);
-        const label = node("span", kind === "label" ? "juno-cell-label" : "juno-cell-value", value);
-        label.title = value;
+        const label = node("span", kind === "label" ? "juno-cell-label" : "juno-cell-value");
+        if (kind === "conversion-status") {
+          label.append(conversionStatus(item[key]));
+          label.title = label.textContent;
+        } else {
+          label.textContent = value;
+          label.title = value;
+        }
         cell.append(label);
         row.append(cell);
       }
@@ -159,7 +177,7 @@ function display(value, key) {
   }
   if (key === "ts" || key.endsWith("_at") || key.endsWith("_iso")) {
     const utc = new Date(String(value).replace(" ", "T") + (/^\d{4}-\d{2}-\d{2}[ T][0-9:.]+$/.test(value) ? "Z" : ""));
-    return Number.isNaN(utc.getTime()) ? String(value) : utc.toISOString().slice(0, 19).replace("T", " ");
+    return Number.isNaN(utc.getTime()) ? String(value) : window.DashboardDateRange.formatUtcDate(utc);
   }
   if (key === "price_24h_change") {
     return `${value}%`;
@@ -168,14 +186,14 @@ function display(value, key) {
 }
 
 /** Loads a collection with one-based pagination and aborts superseded reads. */
-function paged(parent, bar, endpoint, definitions, filters = () => ({}), rowAction) {
+function paged(parent, bar, endpoint, definitions, filters = () => ({}), rowAction, { onEmpty, emptyMessage } = {}) {
   const render = table(parent, definitions, rowAction);
   const footer = node("div", "juno-pager");
   const label = node("span", "juno-status");
   label.setAttribute("role", "status");
   const previous = button("Previous", "previous");
   const next = button("Next", "next");
-  const refresh = button("Refresh", "reload");
+  const refresh = toolbarButton("Refresh", "reload");
   bar.append(refresh);
   footer.append(previous, label, next);
   parent.append(footer);
@@ -189,20 +207,29 @@ function paged(parent, bar, endpoint, definitions, filters = () => ({}), rowActi
     controller = request;
     previous.disabled = next.disabled = true;
     try {
-      const entries = Object.entries(filters()).filter(([, value]) => value);
-      const query = new URLSearchParams([...entries, ["page", page], ["limit", pageSize]]);
-      const result = await api(`/admin/v1/${endpoint}?${query}`, { signal: request.signal });
+      /** Reads this page with the supplied filters and shared cancellation signal. */
+      function fetchPage(values) {
+        const entries = Object.entries(values).filter(([, value]) => value);
+        const query = new URLSearchParams([...entries, ["page", page], ["limit", pageSize]]);
+        return api(`/admin/v1/${endpoint}?${query}`, { signal: request.signal });
+      }
+
+      let result = await fetchPage(filters());
+      if (controller === request && page === 1 && !result.items.length && onEmpty) {
+        result = await onEmpty(fetchPage, request.signal) ?? result;
+      }
       if (controller !== request) {
         return;
       }
-      render(result.items);
+      render(result.items, emptyMessage);
       previous.disabled = page < 2;
       next.disabled = !(result.has_more ?? page * pageSize < result.total);
       label.textContent = result.total === undefined ? `Page ${page}` : `Page ${page} · ${result.total} results`;
     } catch (error) {
       if (!request.signal.aborted) {
         render([], "Could not load results");
-        label.textContent = error.message;
+        label.textContent = `Page ${page}`;
+        showError(error);
         previous.disabled = page < 2;
       }
     }
@@ -222,10 +249,14 @@ function paged(parent, bar, endpoint, definitions, filters = () => ({}), rowActi
 /** Applies a filter after the user pauses typing or changes a selection. */
 function debounce(element, run) {
   let timer;
-  element.addEventListener("input", () => {
+  element.addEventListener("input", schedule);
+  element.addEventListener("change", schedule);
+
+  /** Coalesces typing and the corresponding native change event. */
+  function schedule() {
     clearTimeout(timer);
     timer = setTimeout(run, 250);
-  });
+  }
 }
 
 /** Opens an editor with close and status controls. */
@@ -283,7 +314,7 @@ function editor(parent, title, icon, modal = false) {
       }
     });
   }
-  return { dialog, form, status, controls };
+  return { dialog, heading, form, status, controls };
 }
 
 /** Runs a form action while disabling duplicate submits. */
@@ -295,7 +326,7 @@ function onSubmit(form, status, submit, execute) {
     try {
       await execute(Object.fromEntries(new FormData(form)));
     } catch (error) {
-      status.textContent = friendly(error.message);
+      showError(error);
     } finally {
       submit.disabled = false;
     }
@@ -319,6 +350,11 @@ function friendly(message) {
   return labels[message] ?? message;
 }
 
+/** Uses the API message for error feedback and translates local codes when needed. */
+function showError(error) {
+  window.DashboardToast.error(error.code ? error.message : friendly(error.message));
+}
+
 /** Builds selector choices from the active trader wallets. */
 async function walletChoices() {
   const result = await api("/admin/v1/wallets");
@@ -336,16 +372,19 @@ async function submitOperation(path, data, status, controls, refresh) {
   try {
     result = await api(path, { method: "POST", body: { ...data, operation_id: id } });
   } catch (error) {
-    if (error.status && error.status < 500) {
+    if (error.code || (error.status && error.status < 500)) {
       throw error;
     }
     result = await api(statusPath).catch(() => ({ status: "unknown", operation_id: id }));
   }
-  if (result.status === "trader_authenticator_required") {
-    throw new Error("TRADER_AUTHENTICATOR_REQUIRED");
+  if (result.status === "trader_authenticator_required" || result.status === "rejected") {
+    const error = new Error(result.failure?.message ?? (result.status === "trader_authenticator_required"
+      ? "TRADER_AUTHENTICATOR_REQUIRED" : "The exchange rejected the request. Review the inputs before trying again."));
+    error.code = result.failure?.code;
+    throw error;
   }
-  if (result.status === "rejected") {
-    throw new Error("The exchange rejected the request. Review the inputs before trying again.");
+  if (result.failure) {
+    window.DashboardToast.error(result.failure.message);
   }
 
   /** Updates the recorded status without submitting the financial move again. */
@@ -363,8 +402,8 @@ async function submitOperation(path, data, status, controls, refresh) {
     check.addEventListener("click", async () => {
       try {
         showResult(await api(statusPath + "/reconcile", { method: "POST" }));
-      } catch {
-        status.textContent = `No confirmed result for ${id}. Check the exchange before submitting again.`;
+      } catch (error) {
+        showError(error);
       }
     });
     controls.prepend(check);
@@ -418,10 +457,10 @@ function financialForm(view, path, submit, prepare, refresh) {
         view.controls.lastElementChild.focus({ preventScroll: true });
       }
     } catch (error) {
-      view.status.textContent = friendly(error.message);
+      showError(error);
       review.back.disabled = false;
       review.back.click();
-      if (error.message === "TRADER_AUTHENTICATOR_REQUIRED") {
+      if ((error.code ?? error.message) === "TRADER_AUTHENTICATOR_REQUIRED") {
         const input = view.form.elements.namedItem("trader_totp");
         if (input) {
           input.value = "";
@@ -544,50 +583,156 @@ async function transfer(parent, selected, refresh) {
 async function conversion(parent, refresh) {
   const choices = await walletChoices();
   const view = editor(parent, "Create conversion", "conversions");
-  view.form.classList.add("juno-form-columns");
-  const source = field("source_currency_id", "Sell currency", { maxLength: 32 });
-  const target = field("target_currency_id", "Buy currency", { maxLength: 32 });
-  const sourceAmount = field("source_currency_amount", "Amount to sell", { type: "number" });
-  const wallet = field("wallet_id", "Wallet", { choices });
+  view.dialog.classList.add("juno-conversion-editor");
+  const wallet = field("wallet_id", "Wallet");
+  const source = field("source_currency_id", "Sell currency");
+  const target = field("target_currency_id", "Buy currency");
+  const sellAmount = field("source_currency_amount", "Sell amount", { type: "number" });
+  const buyAmount = field("target_currency_amount", "Buy amount", { type: "number" });
+  const sell = conversionSide("Sell", source, sellAmount);
+  const buy = conversionSide("Buy", target, buyAmount);
+  sell.mode.checked = true;
+  const balanceMessage = node("p", "juno-status");
+  balanceMessage.setAttribute("role", "status");
+  const retryBalances = toolbarButton("Reload wallet balances", "reload");
+  retryBalances.hidden = true;
+  const balanceStatus = node("div", "juno-conversion-balances");
+  balanceStatus.append(balanceMessage, retryBalances);
   const request = button("Get quote", "details", "primary-button", "submit");
-  view.form.append(source.wrapper, target.wrapper, sourceAmount.wrapper, wallet.wrapper, request);
-  enhance(wallet);
-  onSubmit(view.form, view.status, request, async ({ wallet_id, ...input }) => {
-    const quote = await api("/admin/v1/conversion-quotes",
-      { method: "POST", body: { ...input, source_currency_amount: Number(input.source_currency_amount) } });
+  view.form.id = `conversion-quote-form-${nextConversionFormId++}`;
+  request.setAttribute("form", view.form.id);
+  view.form.append(wallet.wrapper, balanceStatus, sell.group, buy.group);
+  view.controls.append(request);
+  wallet.input.placeholder = "Search wallets";
+  source.input.placeholder = target.input.placeholder = "Search currency";
+  const wallets = attachAutocomplete(wallet.input, loadBalances);
+  const sellCurrency = attachAutocomplete(source.input);
+  const buyCurrency = attachAutocomplete(target.input);
+  wallets.setChoices(choices, choices.find(([id]) => id === "MAIN")?.[0] ?? choices[0]?.[0]);
+  let loadingBalances;
+  sell.mode.addEventListener("change", syncAmountMode);
+  buy.mode.addEventListener("change", syncAmountMode);
+  retryBalances.addEventListener("click", () => loadBalances(wallets.value));
+  view.dialog.addEventListener("close", () => loadingBalances?.abort(), { once: true });
+  syncAmountMode();
+  void loadBalances(wallets.value);
+
+  /** Enables the exact amount for the selected side and clears the opposite input. */
+  function syncAmountMode() {
+    for (const [mode, amount] of [[sell.mode, sellAmount.input], [buy.mode, buyAmount.input]]) {
+      amount.disabled = !mode.checked;
+      amount.required = mode.checked;
+      if (!mode.checked) {
+        amount.value = "";
+      }
+    }
+  }
+
+  /** Loads both currency suggestion lists from the current wallet and ignores superseded reads. */
+  async function loadBalances(walletId) {
+    loadingBalances?.abort();
+    const pending = new AbortController();
+    loadingBalances = pending;
+    sellCurrency.setChoices([]);
+    buyCurrency.setChoices([]);
+    sellAmount.input.value = buyAmount.input.value = "";
+    source.input.disabled = target.input.disabled = request.disabled = true;
+    retryBalances.hidden = true;
+    if (!walletId) {
+      balanceMessage.textContent = "No wallets available";
+      return;
+    }
+    balanceMessage.textContent = "Loading wallet balances…";
+    try {
+      const { items } = await api("/admin/v1/balances?" + new URLSearchParams({ wallet_id: walletId }),
+        { signal: pending.signal });
+      if (pending.signal.aborted) {
+        return;
+      }
+      const options = items.map(({ currency_id, free_balance }) =>
+        [currency_id, `${currency_id} - ${free_balance ?? "—"}`, "icon-amounts"]);
+      sellCurrency.setChoices(options);
+      buyCurrency.setChoices(options);
+      source.input.disabled = target.input.disabled = request.disabled = options.length === 0;
+      balanceMessage.textContent = options.length ? "" : "No currency accounts in this wallet";
+    } catch (error) {
+      if (!pending.signal.aborted) {
+        balanceMessage.textContent = "Wallet balances unavailable";
+        retryBalances.hidden = false;
+        showError(error);
+      }
+    }
+  }
+
+  onSubmit(view.form, view.status, request, async () => {
+    const wallet_id = wallets.value;
+    if (!sellCurrency.value || !buyCurrency.value || sellCurrency.value === buyCurrency.value) {
+      throw new Error("DISTINCT_CURRENCIES_REQUIRED");
+    }
+    const amount = (sell.mode.checked ? sellAmount : buyAmount).input;
+    if (!(amount.valueAsNumber > 0)) {
+      throw new Error("Enter an amount greater than zero.");
+    }
+    let quote;
+    view.form.inert = true;
+    try {
+      quote = await api("/admin/v1/conversion-quotes", { method: "POST", body: {
+        source_currency_id: sellCurrency.value, target_currency_id: buyCurrency.value, [amount.name]: amount.valueAsNumber,
+      } });
+    } finally {
+      view.form.inert = false;
+    }
+    if (!view.dialog.open) {
+      return;
+    }
     const expires = new Date(quote.expires_at_iso).getTime();
     const accept = button("Confirm conversion", "check", "primary-button");
     const back = button("New quote", "reload");
-    const details = node("p", "juno-status",
-      `${quote.source_currency_amount} ${quote.source_currency_id} → ${quote.target_currency_amount} ${quote.target_currency_id} · Rate ${quote.price} · Fee ${quote.fee_currency_amount} ${quote.fee_currency_id} · Wallet ${wallet_id}`);
-    const timerLabel = node("p", "juno-status");
+    const { review, expiry, timerLabel } = conversionQuoteReview(quote, wallet.input.value);
     view.form.hidden = true;
-    view.status.before(details, timerLabel);
-    view.controls.prepend(accept, back);
+    request.hidden = true;
+    view.heading.textContent = "Review conversion";
+    view.dialog.setAttribute("aria-label", view.heading.textContent);
+    view.dialog.classList.add("juno-conversion-reviewing");
+    view.status.before(review);
+    view.controls.classList.add("juno-quote-actions");
+    view.controls.prepend(back);
+    view.controls.append(accept);
     let sending = false;
-    let finished = false;
 
     /** Shows the remaining quote lifetime and prevents late confirmation. */
     function tick() {
       const seconds = Math.max(0, Math.ceil((expires - Date.now()) / 1000));
-      timerLabel.textContent = seconds ? `Quote expires in ${seconds}s` : "Quote expired";
-      accept.disabled = !seconds || sending || finished;
+      const remaining = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+      const message = sending ? "Submitting…" : seconds ? `Expires in ${remaining}` : "Quote expired";
+      if (timerLabel.textContent !== message) {
+        timerLabel.textContent = message;
+      }
+      expiry.dataset.state = sending ? "submitting" : !seconds ? "expired" : seconds <= 10 ? "expiring" : "active";
+      accept.disabled = !seconds || sending;
     }
     const timer = setInterval(tick, 250);
     tick();
     (accept.disabled ? back : accept).focus({ preventScroll: true });
     view.dialog.addEventListener("close", () => clearInterval(timer), { once: true });
+    /** Returns to the original inputs and discards the displayed quote. */
     back.addEventListener("click", () => {
       clearInterval(timer);
-      for (const element of [details, timerLabel, accept, back]) {
+      for (const element of [review, accept, back]) {
         element.remove();
       }
+      view.controls.classList.remove("juno-quote-actions");
+      view.dialog.classList.remove("juno-conversion-reviewing");
+      view.heading.textContent = "Create conversion";
+      view.dialog.setAttribute("aria-label", view.heading.textContent);
       view.form.hidden = false;
+      request.hidden = false;
       view.status.textContent = "";
       request.focus();
     });
+    /** Submits the displayed quote once and leaves the outcome visible. */
     accept.addEventListener("click", async () => {
-      if (sending || finished || Date.now() >= expires) {
+      if (sending || Date.now() >= expires) {
         return;
       }
       sending = true;
@@ -597,12 +742,11 @@ async function conversion(parent, refresh) {
         await submitOperation("/admin/v1/conversions", { conversion_quote_id: quote.conversion_quote_id, wallet_id },
           view.status, view.controls, refresh);
       } catch (error) {
-        view.status.textContent = friendly(error.message);
+        showError(error);
       } finally {
-        sending = false;
-        finished = true;
         back.disabled = false;
         clearInterval(timer);
+        expiry.hidden = true;
         accept.remove();
         if (view.dialog.open) {
           back.focus({ preventScroll: true });
@@ -612,15 +756,58 @@ async function conversion(parent, refresh) {
   });
 }
 
-/** Opens a protected editor and reports failures to the shared toast. */
-function action(bar, label, icon, run) {
-  const trigger = button(label, icon, "primary-button");
+/** Presents the exchanged amounts first and groups the quote's supporting terms below. */
+function conversionQuoteReview(quote, walletLabel) {
+  const review = node("div", "juno-quote-review");
+  const amounts = node("dl", "juno-quote-amounts");
+  const direction = node("i", "section-icon icon-next juno-quote-direction");
+  direction.setAttribute("aria-hidden", "true");
+  const sell = detailValue("You sell", amountWithCurrency(quote.source_currency_amount, quote.source_currency_id));
+  const buy = detailValue("You buy", amountWithCurrency(quote.target_currency_amount, quote.target_currency_id));
+  buy.classList.add("juno-quote-receive");
+  amounts.append(sell, buy);
+  const terms = node("dl", "juno-quote-terms");
+  terms.append(
+    detailValue("Quoted rate", display(quote.price, "price")),
+    detailValue("Fee", amountWithCurrency(quote.fee_currency_amount, quote.fee_currency_id)),
+    detailValue("Wallet", walletLabel),
+  );
+  const expiry = node("p", "juno-quote-expiry");
+  const clock = node("i", "section-icon icon-clock");
+  clock.setAttribute("aria-hidden", "true");
+  const timerLabel = node("span");
+  timerLabel.setAttribute("role", "timer");
+  expiry.append(clock, timerLabel);
+  const exchange = node("div", "juno-quote-exchange");
+  exchange.append(amounts, direction);
+  review.append(exchange, terms, expiry);
+  return { review, expiry, timerLabel };
+}
+
+/** Groups one currency and amount under a mutually exclusive exact-amount selector. */
+function conversionSide(label, currency, amount) {
+  const group = node("fieldset", "juno-conversion-side");
+  const legend = node("legend");
+  const selector = node("label");
+  const mode = node("input");
+  mode.type = "radio";
+  mode.name = "conversion_amount_side";
+  mode.value = label.toLowerCase();
+  selector.append(mode, node("span", "", `Specify ${label.toLowerCase()} amount`));
+  legend.append(selector);
+  group.append(legend, currency.wrapper, amount.wrapper);
+  return { group, mode };
+}
+
+/** Opens a creation editor from the shared plus button. */
+function createAction(bar, label, run) {
+  const trigger = toolbarButton(label, "add", "primary-button");
   trigger.addEventListener("click", async () => {
     trigger.disabled = true;
     try {
       await run();
     } catch (error) {
-      window.DashboardToast.error(friendly(error.message));
+      showError(error);
     } finally {
       trigger.disabled = false;
     }
@@ -640,10 +827,17 @@ function payments(parent, trade) {
   const bar = toolbar(parent);
   const search = field("search", "Search payments", { type: "search", required: false, className: "juno-search" });
   bar.append(search.wrapper);
-  const page = paged(parent, bar, "payments", columns.payments, () => ({ search: search.input.value.trim() }));
-  debounce(search.input, page.reset);
+  let term = "";
+  const page = paged(parent, bar, "payments", columns.payments, () => ({ search: term }));
+  debounce(search.input, () => {
+    const next = search.input.value.trim();
+    if (next !== term) {
+      term = next;
+      page.reset();
+    }
+  });
   if (trade) {
-    action(bar, "Create withdrawal", "add", () => withdrawal(parent, page.load));
+    createAction(bar, "Create withdrawal", () => withdrawal(parent, page.load));
   }
 }
 
@@ -652,7 +846,7 @@ async function balances(parent, trade) {
   const bar = toolbar(parent);
   const wallet = field("wallet_id", "Wallet", { choices: await walletChoices() });
   wallet.input.value = "MAIN";
-  const refresh = button("Refresh", "reload");
+  const refresh = toolbarButton("Refresh", "reload");
   bar.append(wallet.wrapper, refresh);
   enhance(wallet);
   const render = table(parent, columns.balances);
@@ -672,25 +866,187 @@ async function balances(parent, trade) {
     } catch (error) {
       if (!request.signal.aborted) {
         render([], "Could not load balances");
-        window.DashboardToast.error(friendly(error.message));
+        showError(error);
       }
     }
   }
   wallet.input.addEventListener("change", load);
   refresh.addEventListener("click", load);
   if (trade) {
-    action(bar, "Transfer", "conversions", () => transfer(parent, wallet.input.value, load));
+    createAction(bar, "Transfer between wallets", () => transfer(parent, wallet.input.value, load));
   }
   await load();
 }
 
-/** Mounts recent conversions and their role-gated creation action. */
+/** Mounts search, date filters, history, and the role-gated creation action. */
 function conversions(parent, trade) {
-  const conversionBar = toolbar(parent);
-  const page = paged(parent, conversionBar, "conversions", columns.conversions);
+  const bar = toolbar(parent);
+  const form = node("form", "juno-toolbar juno-conversion-filters");
+  const search = field("search", "Search", { type: "search", required: false, maxLength: 100, className: "juno-search" });
+  search.input.placeholder = "Currency, instrument or reference";
+  const from = field("from", "From (local time)", { required: false, maxLength: 19, className: "juno-conversion-date" });
+  const to = field("to", "To (local time)", { required: false, maxLength: 19, className: "juno-conversion-date" });
+  const reset = button("Reset", "remove");
+  form.append(search.wrapper, from.wrapper, to.wrapper, reset);
+  bar.append(form);
+  const notice = node("p", "juno-status juno-conversion-range-notice");
+  notice.setAttribute("role", "status");
+  notice.hidden = true;
+  const rangeError = node("p", "juno-status juno-conversion-range-notice juno-conversion-range-error");
+  rangeError.id = "conversions-date-range-error";
+  rangeError.setAttribute("role", "status");
+  rangeError.hidden = true;
+  from.input.setAttribute("aria-describedby", rangeError.id);
+  to.input.setAttribute("aria-describedby", rangeError.id);
+  bar.append(notice, rangeError);
+  const range = window.DashboardDateRange.attach(form);
+  setDefaultRange();
+  const initialQuery = new URLSearchParams({ search: "" });
+  range.writeQuery(initialQuery);
+  let filters = Object.fromEntries(initialQuery);
+  let initialFiltersUntouched = true;
+  let triedOlderHistory = false;
+  const page = paged(parent, bar, "conversions", columns.conversions, () => filters, (item) => {
+    const cell = node("td", "table-actions-column");
+    const details = button("", "details", "details-button");
+    details.setAttribute("aria-label", "View conversion details");
+    details.title = "View conversion details";
+    details.addEventListener("click", () => conversionDetails(parent, item));
+    cell.append(details);
+    return cell;
+  }, { onEmpty: showOlderHistory, emptyMessage: "No conversions in this date range" });
   if (trade) {
-    action(conversionBar, "Create conversion", "add", () => conversion(parent, page.load));
+    createAction(bar, "Create conversion", () => conversion(parent, page.load));
   }
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    update(true);
+  });
+  reset.addEventListener("click", () => {
+    search.input.value = "";
+    setDefaultRange();
+    update(true);
+  });
+  form.addEventListener("input", () => { initialFiltersUntouched = false; });
+  debounce(form, update);
+
+  /** Initializes the range with calendar days relative to the operator's local time. */
+  function setDefaultRange() {
+    const now = new Date();
+    const start = new Date(now);
+    const end = new Date(now);
+    start.setDate(start.getDate() - 30);
+    end.setDate(end.getDate() + 1);
+    range.setBounds(start, end);
+  }
+
+  /** Tries older history once when the untouched default range has no conversions. */
+  async function showOlderHistory(fetchPage, signal) {
+    if (!initialFiltersUntouched || triedOlderHistory) {
+      return;
+    }
+    triedOlderHistory = true;
+    const start = new Date(filters.from);
+    start.setDate(start.getDate() - 30);
+    const extended = { ...filters, from: start.toISOString() };
+    const result = await fetchPage(extended);
+    if (!initialFiltersUntouched || signal.aborted || !result?.items.length) {
+      return;
+    }
+    initialFiltersUntouched = false;
+    filters = extended;
+    range.setBounds(start, new Date(filters.to));
+    notice.textContent = "No conversions in the last 30 days. Showing the last 60 days.";
+    notice.hidden = false;
+    return result;
+  }
+
+  /** Applies search independently while retaining the last valid date range during edits. */
+  function update(focusInvalid = false) {
+    initialFiltersUntouched = false;
+    notice.hidden = true;
+    const query = new URLSearchParams(filters);
+    query.set("search", search.input.value.trim());
+    try {
+      range.writeQuery(query, focusInvalid);
+      rangeError.textContent = "";
+      rangeError.hidden = true;
+    } catch (error) {
+      rangeError.hidden = false;
+      rangeError.textContent = `${error.message} Using the last valid date range.`;
+      if (focusInvalid) {
+        showError(error);
+      }
+    }
+    const next = Object.fromEntries(query);
+    if (JSON.stringify(next) !== JSON.stringify(filters)) {
+      filters = next;
+      page.reset();
+    }
+  }
+}
+
+/** Uses color and text together to communicate the exchange's conversion status. */
+function conversionStatus(value) {
+  const status = String(value ?? "unknown").toLowerCase();
+  const badge = node("span", "juno-conversion-status", status.toUpperCase());
+  badge.dataset.status = status;
+  return badge;
+}
+
+/** Displays the conversion outcome and financial terms before tracking references. */
+function conversionDetails(parent, item) {
+  const view = editor(parent, "Conversion details", "conversions", true);
+  view.dialog.classList.add("juno-conversion-details");
+  const summary = node("div", "juno-conversion-summary");
+  summary.append(conversionStatus(item.status), node("span", "", `${display(item.created_at_iso, "created_at_iso")} UTC`));
+  const terms = node("dl", "juno-conversion-terms");
+  terms.append(
+    detailValue("Source amount", amountWithCurrency(item.source_currency_amount, item.source_currency_id)),
+    detailValue("Target amount", amountWithCurrency(item.target_currency_amount, item.target_currency_id)),
+    detailValue("Exchange rate", display(item.price, "price")),
+  );
+  view.form.append(summary, terms);
+  if (item.error_message || item.message) {
+    view.form.append(detailsGroup("Exchange message", [
+      ...(item.error_message ? [["Error", item.error_message]] : []),
+      ...(item.message ? [["Message", item.message]] : []),
+    ]));
+  }
+  view.form.append(
+    detailsGroup("Execution", [
+      ["Instrument", display(item.instrument_id, "instrument_id")],
+      ["Wallet", display(item.wallet_id, "wallet_id")],
+      ["Fee", amountWithCurrency(item.fee_currency_amount, item.fee_currency_id)],
+      ["Updated (UTC)", display(item.updated_at_iso, "updated_at_iso")],
+    ]),
+    detailsGroup("References", [
+      ["Conversion ID", display(item.conversion_id, "conversion_id")],
+      ["Quote ID", display(item.conversion_quote_id, "conversion_quote_id")],
+      ["Reference", display(item.reference, "reference")],
+    ]),
+  );
+}
+
+/** Formats amounts without treating zero as a missing value. */
+function amountWithCurrency(amount, currency) {
+  return amount == null ? "—" : [amount, currency].filter((value) => value != null && value !== "").join(" ");
+}
+
+/** Renders a compact label/value pair in the read-only detail form. */
+function detailValue(label, value) {
+  const pair = node("div", "juno-conversion-detail");
+  pair.append(node("dt", "", label), node("dd", "", value));
+  return pair;
+}
+
+/** Groups related conversion fields under a visible section heading. */
+function detailsGroup(title, entries) {
+  const group = node("section", "juno-conversion-group");
+  const fields = node("dl", "juno-conversion-fields");
+  fields.append(...entries.map(([label, value]) => detailValue(label, value)));
+  group.append(node("h3", "", title), fields);
+  return group;
 }
 
 /** Mounts the closed orders window with its own pagination. */
@@ -747,6 +1103,8 @@ function tickers(workspace, parent) {
         status.dataset.state = state;
         status.textContent = { live: "Live", connecting: "Connecting…", reconnecting: "Reconnecting · prices may be stale",
           empty: "No instruments available" }[state] ?? state;
+      } else if (message.event === "tickers.error") {
+        window.DashboardToast.error(message.data.message);
       } else if (message.event === "tickers.snapshot") {
         snapshot.clear();
         for (const tick of message.data) {
@@ -773,7 +1131,7 @@ function tickers(workspace, parent) {
     });
   }
 
-  /** Releases the socket when closing a floating or standalone window. */
+  /** Releases the socket while a price window is hidden. */
   function disconnect() {
     clearTimeout(retry);
     const previous = socket;
@@ -782,7 +1140,7 @@ function tickers(workspace, parent) {
   }
   filter.input.addEventListener("input", repaint);
   workspace.addEventListener("dashboard-window-show", connect);
-  workspace.addEventListener("dashboard-window-close", disconnect);
+  workspace.addEventListener("dashboard-window-hide", disconnect);
   window.addEventListener("pagehide", disconnect);
   connect();
 }
@@ -870,7 +1228,7 @@ function invitations(parent) {
         run: () => confirmAccess(parent, "Revoke invitation", `Revoke the invitation for ${invite.email}?`,
           "DELETE", `invites/${invite.id}`, undefined, invites.load) },
     ]));
-  action(inviteBar, "Create invitation", "add", () => inviteEditor(parent, invites.load));
+  createAction(inviteBar, "Create invitation", () => inviteEditor(parent, invites.load));
 }
 
 /** Mounts the secure replacement form for the active exchange connection. */
@@ -905,28 +1263,30 @@ async function audit(parent) {
   });
   const from = field("from", "From (local time)", { required: false, maxLength: 19 });
   const to = field("to", "To (local time)", { required: false, maxLength: 19 });
-  from.input.placeholder = to.input.placeholder = "DD.MM.YYYY HH:MM:SS";
   form.append(email.wrapper, type.wrapper, from.wrapper, to.wrapper);
   bar.append(form);
   enhance(type);
   const range = window.DashboardDateRange.attach(form);
-  let filters = {};
+  let filters = { email: "", action: "" };
   const page = paged(parent, bar, "audit", columns.audit, () => filters, (entry) =>
     window.TableActions.cell("Audit details", [{ label: "View details", icon: "icon-details", run: () => {
       const view = editor(parent, "Audit entry details", "clock", true);
       view.form.append(node("p", "", entry.summary), node("p", "", `${entry.admin_email} · ${entry.ip_address} · ${display(entry.occurred_at, "occurred_at")} UTC`),
         node("pre", "", JSON.stringify(entry.details ?? {}, null, 2)));
       } }]));
-  const apply = button("Apply filters", "filter", "ghost-button", "submit");
-  form.append(apply);
-
   /** Validates the local date range and applies filters as a single request. */
   function update(focusInvalid = false) {
+    if (!email.input.validity.valid) {
+      return;
+    }
     try {
       const query = new URLSearchParams({ email: email.input.value, action: type.input.value });
       range.writeQuery(query, focusInvalid);
-      filters = Object.fromEntries(query);
-      page.reset();
+      const next = Object.fromEntries(query);
+      if (JSON.stringify(filters) !== JSON.stringify(next)) {
+        filters = next;
+        page.reset();
+      }
     } catch (error) {
       if (focusInvalid) {
         window.DashboardToast.error(error.message);
@@ -938,7 +1298,6 @@ async function audit(parent) {
     update(true);
   });
   debounce(form, update);
-  type.input.addEventListener("change", () => update());
 }
 
 /** Mounts the standalone or floating version of a dashboard feature. */
@@ -960,6 +1319,6 @@ export async function mountWindowContent(workspace) {
   try {
     await mounts[workspace.dataset.dashboardWindow]();
   } catch (error) {
-    parent.append(node("p", "juno-status", friendly(error.message)));
+    showError(error);
   }
 }

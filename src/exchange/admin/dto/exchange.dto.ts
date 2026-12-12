@@ -1,6 +1,6 @@
 import { Transform, Type } from "class-transformer";
 import {
-  IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, ValidateNested, ArrayMaxSize,
+  IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested, ArrayMaxSize,
 } from "class-validator";
 
 export class ExchangeDto {
@@ -15,6 +15,12 @@ export class PageDto {
 }
 export class ListDto extends PageDto {
   @IsOptional() @IsString() @MaxLength(100) search?: string;
+}
+export class ConversionListDto extends ListDto {
+  @IsOptional() @IsDateString({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/)
+  from?: string;
+  @IsOptional() @IsDateString({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/)
+  to?: string;
 }
 export class BalanceDto {
   @IsString() @Length(1, 100) wallet_id = "MAIN";
@@ -31,7 +37,12 @@ export class TransferDto extends OperationDto {
 export class ConversionQuoteDto {
   @IsString() @Length(1, 32) source_currency_id!: string;
   @IsString() @Length(1, 32) target_currency_id!: string;
-  @IsNumber() @Min(Number.MIN_VALUE) source_currency_amount!: number;
+  /** Validates the exact sell amount whenever the caller supplies it. */
+  @ValidateIf((_quote, amount) => amount !== undefined)
+  @IsNumber() @Min(Number.MIN_VALUE) source_currency_amount?: number;
+  /** Validates the exact buy amount whenever the caller supplies it. */
+  @ValidateIf((_quote, amount) => amount !== undefined)
+  @IsNumber() @Min(Number.MIN_VALUE) target_currency_amount?: number;
 }
 export class ConversionDto extends OperationDto {
   @IsString() @Length(1, 128) conversion_quote_id!: string;

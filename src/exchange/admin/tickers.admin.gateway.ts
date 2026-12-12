@@ -5,7 +5,8 @@ import WebSocket from "ws";
 import type { IncomingMessage } from "node:http";
 import { AdminSessionService } from "../../auth/admin/admin-session.service";
 import { isAdminOriginAllowed } from "../../auth/admin/admin-origin";
-import { ExchangeService } from "../exchange.service";
+import { ExchangeError, ExchangeService } from "../exchange.service";
+import { exchangeMessages } from "../connection-diagnostics";
 import { INSTRUMENTS, TICKERS } from "../documents";
 
 interface Tick { instrument_id: string; ask: number | null; bid: number | null; price_24h_change: number | null; ts: string }
@@ -21,6 +22,7 @@ export class TickersAdminGateway implements OnGatewayConnection, OnGatewayDiscon
   private revision?: number;
   private refreshing = false;
   private streamState = "connecting";
+  private streamError?: string;
   private refreshAt = 0;
 
   /** Shares one exchange connection across authenticated dashboard subscribers. */
@@ -42,6 +44,9 @@ export class TickersAdminGateway implements OnGatewayConnection, OnGatewayDiscon
     }
     this.subscribers.set(socket, request);
     this.send(socket, "tickers.status", { state: this.streamState });
+    if (this.streamError) {
+      this.send(socket, "tickers.error", { message: this.streamError });
+    }
     if (this.prices.size > 0) {
       this.send(socket, "tickers.snapshot", this.snapshot());
     }
@@ -124,6 +129,7 @@ export class TickersAdminGateway implements OnGatewayConnection, OnGatewayDiscon
       }
       const url = new URL(row.graphql_url);
       url.protocol = "wss:";
+      let bearer: string | undefined;
       const client = createClient({
         url: url.href,
         webSocketImpl: WebSocket,
@@ -131,7 +137,10 @@ export class TickersAdminGateway implements OnGatewayConnection, OnGatewayDiscon
         retryAttempts: 8,
         connectionAckWaitTimeout: 10_000,
         keepAlive: 15_000,
-        connectionParams: async () => ({ authorization: `Bearer ${await this.exchange.credential(row)}` }),
+        connectionParams: async () => {
+          bearer = await this.exchange.credential(row);
+          return { authorization: `Bearer ${bearer}` };
+        },
         on: {
           /** Shows a fresh connection after the upstream handshake. */
           connected: () => { if (this.upstream === client) { this.setState("live"); } },
@@ -146,22 +155,28 @@ export class TickersAdminGateway implements OnGatewayConnection, OnGatewayDiscon
           if (this.upstream !== client) {
             return;
           }
-          const tick = result.data?.instrument_price;
-          if (!tick || !this.names.has(tick.instrument_id)) {
-            if (result.errors?.length) {
-              this.resetStream(client);
-            }
+          if (result.errors?.length) {
+            this.resetStream(client, exchangeMessages(result.errors, [bearer]));
             return;
           }
+          const tick = result.data?.instrument_price;
+          if (!tick || !this.names.has(tick.instrument_id)) {
+            return;
+          }
+          this.streamError = undefined;
           this.prices.set(tick.instrument_id, tick);
           this.broadcast("tickers.price", { ...tick, name: this.names.get(tick.instrument_id) });
         },
         /** Lets the service recreate a failed subscription on its next poll. */
-        error: () => this.resetStream(client),
+        error: (error) => this.resetStream(client, error instanceof ExchangeError ? error.message :
+          Array.isArray(error) ? exchangeMessages(error, [bearer]) : "The exchange price stream disconnected."),
         /** Recreates an upstream stream that closes unexpectedly. */
         complete: () => this.resetStream(client),
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof ExchangeError) {
+        this.reportError(error.message);
+      }
       this.setState("reconnecting");
     } finally {
       this.refreshing = false;
@@ -179,11 +194,22 @@ export class TickersAdminGateway implements OnGatewayConnection, OnGatewayDiscon
   }
 
   /** Drops a failed upstream without disturbing a replacement. */
-  private resetStream(client: Client): void {
+  private resetStream(client: Client, message?: string): void {
     if (this.upstream === client) {
+      if (message) {
+        this.reportError(message);
+      }
       this.upstream = undefined;
       void client.dispose();
       this.setState("reconnecting");
+    }
+  }
+
+  /** Reports a changed failure without repeating the same toast on every retry. */
+  private reportError(message: string): void {
+    if (this.streamError !== message) {
+      this.streamError = message;
+      this.broadcast("tickers.error", { message });
     }
   }
 
@@ -224,6 +250,7 @@ export class TickersAdminGateway implements OnGatewayConnection, OnGatewayDiscon
     this.prices.clear();
     this.names.clear();
     this.streamState = "connecting";
+    this.streamError = undefined;
     this.refreshAt = 0;
   }
 }

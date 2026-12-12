@@ -24,7 +24,7 @@ export class ReconcileOperationCommand {
     const withdrawal = row.action === AUDIT.withdrawal;
     const connection = await this.exchange.connection();
     const matches = await this.exchange.request<Array<Record<string, string>>>(connection, withdrawal ? "payments" : "conversions",
-      withdrawal ? RECONCILE_PAYMENT : RECONCILE_CONVERSION, { reference: row.id }).catch(() => []);
+      withdrawal ? RECONCILE_PAYMENT : RECONCILE_CONVERSION, { reference: row.id });
     const exchange_id = matches[0]?.[withdrawal ? "payment_id" : "conversion_id"];
     if (matches.length !== 1 || typeof exchange_id !== "string" || !exchange_id) {
       return response;

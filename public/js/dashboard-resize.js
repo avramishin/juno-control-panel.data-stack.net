@@ -1,4 +1,5 @@
 import { readLayout, saveLayout } from "./dashboard-layout.js";
+import { dashboardBottom } from "./dashboard-window-movement.js";
 
 const columnMinimum = 48;
 const columnMaximum = 1600;
@@ -27,7 +28,7 @@ export function attachWindowResize(workspace, { moveTo, savePosition }) {
         /** Resizes from the captured top-left corner and keeps it reachable. */
         move(event) {
           const viewport = document.documentElement;
-          const available = { width: viewport.clientWidth - initial.left - 8, height: viewport.clientHeight - initial.top - 8 };
+          const available = { width: viewport.clientWidth - initial.left - 8, height: dashboardBottom() - initial.top - 8 };
           const delta = { width: event.clientX - start.clientX, height: event.clientY - start.clientY };
           const minimum = { width: 300, height: 220 };
           for (const axis of axes) {

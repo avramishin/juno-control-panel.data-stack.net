@@ -4,10 +4,11 @@ export const LISTS = {
       payment_id type currency_id amount fee_amount status wallet_id created_at_iso
     }
   }`,
-  conversions: `query Conversions($pager: PagerInput) {
-    conversions(pager: $pager) {
-      conversion_id source_currency_id source_currency_amount target_currency_id
-      target_currency_amount status wallet_id created_at_iso
+  conversions: `query Conversions($pager: PagerInput, $search: String, $dateRange: DateRangeInput) {
+    conversions(pager: $pager, search: $search, dateRange: $dateRange) {
+      conversion_id conversion_quote_id reference source_currency_id source_currency_amount
+      target_currency_id target_currency_amount status wallet_id created_at_iso updated_at_iso
+      instrument_id price fee_currency_id fee_currency_amount message error_message
     }
   }`,
   closed_orders: `query ClosedOrders($pager: PagerInput) {
@@ -32,8 +33,9 @@ export const ROUTES = `query Routes($pager: PagerInput, $kind: CurrencyType, $ro
     payment_route_id name currency_id crypto_network crypto_address_tag_type is_active withdrawal_enabled
   }
 }`;
-export const QUOTE = `mutation Quote($source: String!, $target: String!, $amount: Float!, $reference: String) {
-  create_conversion_quote(source_currency_id: $source, target_currency_id: $target, source_currency_amount: $amount, reference: $reference) {
+export const QUOTE = `mutation Quote($source: String!, $target: String!, $sellAmount: Float, $buyAmount: Float, $reference: String) {
+  create_conversion_quote(source_currency_id: $source, target_currency_id: $target,
+    source_currency_amount: $sellAmount, target_currency_amount: $buyAmount, reference: $reference) {
     conversion_quote_id source_currency_id source_currency_amount target_currency_id target_currency_amount
     price fee_currency_id fee_currency_amount expires_at_iso
   }

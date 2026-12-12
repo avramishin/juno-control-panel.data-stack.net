@@ -2383,6 +2383,9 @@ footer > span:last-child {
 }
 .dashboard-toast-error {
   color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--surface));
+  border-left-color: var(--danger);
 }
 .dashboard-toast .section-icon {
   margin-top: 1px;

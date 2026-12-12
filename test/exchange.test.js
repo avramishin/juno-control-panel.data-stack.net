@@ -139,7 +139,11 @@ test("connection checks give the operator a safe reason and matching log referen
       assert.equal(response.reason, reason);
       assert.ok(response.message.includes(step));
       const output = JSON.stringify({ response, entry });
-      assert.doesNotMatch(output, /fixture-private-|PERMS_GUARD_RESTRICT_ABSENT/);
+      assert.doesNotMatch(output, /fixture-private-/);
+      assert.doesNotMatch(JSON.stringify(entry), /PERMS_GUARD_RESTRICT_ABSENT/);
+      if (mode === "permission") {
+        assert.match(response.message, /PERMS_GUARD_RESTRICT_ABSENT wallets/);
+      }
       return true;
     });
   }
@@ -148,4 +152,108 @@ test("connection checks give the operator a safe reason and matching log referen
   const verified = await service.validate(fixture);
   assert.equal(verified.payments_mfa, 0);
   assert.equal(warn.mock.calls.at(-1).arguments[0].reason, "PERMISSION_DENIED");
+});
+
+test("the proxy exposes the current GraphQL messages without credentials, extensions, or signed input", async (t) => {
+  const { ExchangeAdminController } = require("../dist/exchange/admin/exchange.admin.controller");
+  const service = new ExchangeService({}, key, {});
+  const row = {
+    graphql_url: url, revision: 1,
+    api_key_encrypted: AESUtils.encrypt(key, "fixture-api-key"),
+    api_secret_encrypted: AESUtils.encrypt(key, "fixture-secret"),
+  };
+  t.mock.method(service, "connection", async () => row);
+  t.mock.method(globalThis, "fetch", async (_destination, init) => {
+    const { query, variables } = JSON.parse(init.body);
+    if (query.includes("service_signin_v2")) {
+      return result({ service_signin_v2: { session_token: "fixture-token", expires_at: Date.now() / 1000 + 300 } });
+    }
+    const errors = variables.totp ? [{
+      message: `invalid TOTP provided: ${variables.totp} (${init.headers.get("x-signature")})`,
+    }] : [
+      { message: "The maximum accessible date range is 90 days.", extensions: { stacktrace: ["private trace"] } },
+      { message: "Rejected fixture-api-key, fixture-secret and fixture-token" },
+    ];
+    return new Response(JSON.stringify({ errors }), { headers: { "Content-Type": "application/json" } });
+  });
+  const controller = new ExchangeAdminController(service);
+  await assert.rejects(controller.conversions({ page: 1, limit: 10 }), (error) => {
+    assert.equal(error.getStatus(), 502);
+    assert.deepEqual(error.getResponse(), {
+      code: "EXCHANGE_REQUEST_REJECTED",
+      message: "The maximum accessible date range is 90 days. · Rejected [redacted], [redacted] and [redacted]",
+    });
+    return true;
+  });
+  await assert.rejects(service.request(row, "create_withdrawal_crypto", documents.CRYPTO_WITHDRAWAL,
+    { totp: "123456" }, "fixture-operation"), (error) => {
+    assert.equal(error.uncertain, false);
+    assert.deepEqual(error.getResponse(), {
+      code: "TRADER_AUTHENTICATOR_REQUIRED",
+      message: "invalid TOTP provided: [redacted] ([redacted])",
+    });
+    return true;
+  });
+});
+
+test("conversion history forwards UTC bounds and search together with pagination", async () => {
+  const { ExchangeAdminController } = require("../dist/exchange/admin/exchange.admin.controller");
+  const calls = [];
+  const connection = { id: 1 };
+  const exchange = {
+    connection: async () => connection,
+    request: async (...args) => {
+      calls.push(args);
+      return [{ conversion_id: "one", price: 2 }, { conversion_id: "two" }];
+    },
+  };
+  const controller = new ExchangeAdminController(exchange);
+  const from = "2026-11-12T10:00:00.000Z";
+  const to = "2026-12-13T10:00:00.000Z";
+  assert.deepEqual(await controller.conversions({ page: 2, limit: 1, search: "  BTC  ", from, to }),
+    { items: [{ conversion_id: "one", price: 2 }], has_more: true });
+  assert.deepEqual(calls, [[connection, "conversions", documents.LISTS.conversions, {
+    pager: { offset: 1, limit: 2 }, search: "BTC", dateRange: { time_from: from, time_to: to },
+  }]]);
+  assert.throws(() => controller.conversions({ page: 1, limit: 10, from: to, to: from }), /From must be earlier/);
+  assert.equal(calls.length, 1);
+});
+
+test("conversion quotes forward exactly one positive amount to the exchange", async () => {
+  const { ExchangeAdminController } = require("../dist/exchange/admin/exchange.admin.controller");
+  const { ConversionQuoteDto } = require("../dist/exchange/admin/dto/exchange.dto");
+  const { ValidationPipe } = require("@nestjs/common");
+  const calls = [];
+  const exchange = {
+    connection: async () => ({ revision: 1 }),
+    request: async (_row, _field, _document, variables) => {
+      calls.push(variables);
+      return { conversion_quote_id: "fixture-quote", expires_at_iso: new Date(Date.now() + 60_000).toISOString() };
+    },
+  };
+  const audit = {
+    recordChange: async (run) => run(() => ({ insert: async () => {} })),
+    append: async () => {},
+  };
+  const controller = new ExchangeAdminController(exchange, audit);
+  const base = { source_currency_id: " btc ", target_currency_id: "xrp" };
+  const pipe = new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true });
+
+  /** Validates the HTTP body before exercising the controller. */
+  async function quote(amounts) {
+    const body = await pipe.transform({ ...base, ...amounts }, { type: "body", metatype: ConversionQuoteDto });
+    return controller.quote({ actor: { id: 1 } }, body);
+  }
+
+  await quote({ source_currency_amount: 0.125 });
+  await quote({ target_currency_amount: 100 });
+  assert.deepEqual(calls.map(({ reference, ...variables }) => variables), [
+    { source: "BTC", target: "XRP", sellAmount: 0.125 },
+    { source: "BTC", target: "XRP", buyAmount: 100 },
+  ]);
+  await assert.rejects(quote({}), /either a sell amount or a buy amount/);
+  await assert.rejects(quote({ source_currency_amount: 1, target_currency_amount: 100 }), /either a sell amount or a buy amount/);
+  await assert.rejects(quote({ target_currency_amount: 0 }), { status: 400 });
+  await assert.rejects(quote({ target_currency_amount: null }), { status: 400 });
+  assert.equal(calls.length, 2);
 });

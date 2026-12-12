@@ -1,4 +1,9 @@
 [hidden] { display: none !important; }
+:root { --dashboard-taskbar-height: 44px; }
+body:not([data-auth-page]) .dashboard-toast-stack {
+  bottom: calc(var(--dashboard-taskbar-height) + max(16px, env(safe-area-inset-bottom)));
+}
+.app-shell { padding-block-end: var(--dashboard-taskbar-height); }
 .topbar[data-layout="topbar"] {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr) max-content;
@@ -32,12 +37,64 @@
   .juno-session > [data-session-email] { display: none; }
 }
 .juno-home { min-height: 65vh; }
+.juno-taskbar {
+  position: fixed;
+  z-index: 12;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--dashboard-taskbar-height);
+  padding: 4px 10px;
+  overflow: auto hidden;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.juno-window-task {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 6px;
+  min-width: 7rem;
+  max-width: 14rem;
+  height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font: 600 11px/1.2 var(--mono);
+}
+.juno-window-task span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.juno-window-task[data-state="active"] {
+  border-color: var(--muted);
+  box-shadow: inset 0 -2px var(--text);
+}
+.juno-window-task[data-state="minimized"] {
+  border-style: dashed;
+  color: var(--muted);
+  background: var(--surface-2);
+}
+.juno-window-task:is(:hover, :focus-visible) { background: var(--accent-soft); }
+.juno-window-actions { display: flex; gap: 4px; }
+.juno-window-minimize::before {
+  content: "";
+  width: 9px;
+  border-bottom: 1px solid currentColor;
+}
 .login-page[data-auth-page] {
   padding: clamp(10px, 2vw, 24px);
   overflow: auto;
   background: var(--surface-2);
 }
 [data-auth-page] .login-shell { width: min(100%, 32rem); }
+[data-auth-page="login"] .login-shell { width: min(100%, 16rem); }
 [data-auth-page="setup"] .login-shell { width: min(100%, 38rem); }
 .juno-auth-card {
   width: 100%;
@@ -67,6 +124,8 @@
   align-items: start;
   gap: 10px;
 }
+[data-auth-page="login"] .juno-auth-enrollment { grid-template-columns: minmax(0, 1fr); }
+[data-auth-page="login"] .juno-auth-enrollment .juno-qr { justify-self: center; }
 .juno-setup-steps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -125,6 +184,7 @@
 .juno-form label, .juno-toolbar label { display: grid; gap: 3px; min-width: 0; }
 .juno-form label { color: var(--muted); font-size: 11px; font-weight: 600; }
 .juno-form > button { justify-self: start; }
+[data-auth-page="login"] .juno-form > button { justify-self: end; }
 .juno-form input, .juno-form select, .juno-form textarea,
 .juno-toolbar input, .juno-toolbar select {
   width: 100%;
@@ -138,6 +198,43 @@
   font: 400 12px/1.25 var(--mono);
 }
 .juno-form small { color: var(--muted); font-weight: 400; line-height: 1.4; }
+.juno-otp {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px;
+  width: min(100%, 14rem);
+}
+[data-auth-page="login"] .juno-otp { width: 100%; }
+.juno-form .juno-otp-input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  box-shadow: none;
+}
+.juno-otp-cell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font: 600 16px/1 var(--mono);
+  pointer-events: none;
+}
+.juno-otp:focus-within .juno-otp-cell[data-active] {
+  border-color: var(--text);
+  box-shadow: 0 0 0 1px var(--text);
+}
+.juno-otp-status { margin: 0; color: var(--muted); font-size: 11px; }
+.juno-otp-status:empty { display: none; }
 .juno-form .icon-select-trigger,
 .juno-toolbar .icon-select-trigger {
   min-block-size: var(--form-control-height, 28px);
@@ -168,6 +265,12 @@
   .juno-auth-enrollment .juno-qr { max-width: 180px; }
 }
 .juno-toolbar button { align-self: end; }
+.juno-toolbar .dashboard-window-toolbar-button {
+  flex: 0 0 var(--form-control-height);
+  min-width: var(--form-control-height);
+  padding: 0;
+  justify-content: center;
+}
 .dashboard-workspace[data-dashboard-window="closed-orders"],
 .dashboard-workspace[data-dashboard-window="conversions"] { --dashboard-window-width: 83rem; }
 .dashboard-workspace[data-dashboard-window="payments"] { --dashboard-window-width: 73rem; }
@@ -178,11 +281,12 @@
 main.dashboard-workspace {
   width: min(var(--juno-window-width, var(--dashboard-window-width)), calc(100% - 32px));
 }
+.dashboard-workspace[data-floating] { bottom: calc(18px + var(--dashboard-taskbar-height)); }
 .dashboard-workspace > .dashboard-window {
   --juno-centered-window-height: max(220px, calc(100dvh - 2 * (var(--dashboard-menu-height, 68px) + 8px)));
   width: min(100%, var(--juno-window-width, var(--dashboard-window-width)));
   height: min(var(--juno-window-height, min(42rem, var(--juno-centered-window-height))),
-    calc(100dvh - var(--dashboard-menu-height, 68px) - 48px));
+    calc(100dvh - var(--dashboard-menu-height, 68px) - var(--dashboard-taskbar-height) - 48px));
 }
 .juno-window-resize {
   position: absolute;
@@ -273,6 +377,9 @@ main.dashboard-workspace {
   box-shadow: 0 10px 32px rgb(17 17 17 / 18%);
 }
 .dashboard-workspace > .juno-editor { --dashboard-dialog-width: 32rem; }
+.dashboard-workspace > dialog[data-window-editor] {
+  max-height: calc(100dvh - var(--dashboard-menu-height, 68px) - var(--dashboard-taskbar-height) - 48px);
+}
 .juno-editor::backdrop { background: #0f172a45; }
 .juno-editor .dashboard-window-header { position: sticky; top: 0; z-index: 1; }
 .juno-editor:not([data-window-editor]) .dashboard-window-header { cursor: default; }
@@ -290,5 +397,127 @@ main.dashboard-workspace {
 .juno-status[data-state=live] { color: #047857; }
 .juno-status[data-state=reconnecting] { color: #92400e; }
 .juno-audit-filters { display: flex; flex-wrap: wrap; align-items: end; }
+.juno-conversion-filters { display: flex; flex: 1 1 38rem; flex-wrap: wrap; align-items: end; }
+.juno-conversion-filters .juno-conversion-date { flex: 0 1 10.5rem; }
+.juno-conversion-range-notice { flex-basis: 100%; margin: 0; color: var(--muted); }
+.juno-conversion-range-error { color: var(--danger); }
+.juno-conversion-filters input[aria-invalid="true"] { border-color: var(--danger); }
+.dashboard-workspace > .juno-conversion-editor { --dashboard-dialog-width: 24rem; }
+.juno-conversion-editor .juno-actions:not(.juno-quote-actions) { justify-content: flex-end; }
+.juno-conversion-editor .juno-actions > button[type=submit] { margin-inline-start: 0; }
+.dashboard-workspace > .juno-conversion-reviewing { --dashboard-dialog-width: 28rem; }
+.juno-quote-review { display: grid; gap: 10px; }
+.juno-quote-exchange { position: relative; }
+.juno-quote-amounts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+  margin: 0;
+}
+.juno-quote-amounts > div {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-2);
+}
+.juno-quote-amounts > .juno-quote-receive {
+  border-color: color-mix(in srgb, var(--accent) 25%, var(--border));
+  background: var(--accent-soft);
+}
+.juno-quote-amounts dd { font-size: 15px; font-weight: 700; }
+.juno-quote-direction {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, -50%);
+  background: var(--muted);
+}
+.juno-quote-terms { display: grid; margin: 0; font-size: 12px; }
+.juno-quote-terms > div {
+  display: grid;
+  grid-template-columns: minmax(5.5rem, 1fr) minmax(0, 2fr);
+  gap: 8px;
+  align-items: baseline;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--border);
+}
+.juno-quote-terms dt { margin: 0; }
+.juno-quote-terms dd { text-align: end; }
+.juno-quote-expiry {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-self: start;
+  margin: 0;
+  padding: 4px 7px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+}
+.juno-quote-expiry .section-icon { width: 13px; height: 13px; background: currentColor; }
+.juno-quote-expiry[data-state=expiring] { color: #854d0e; background: #fff7e2; border-color: #ebd8a2; }
+.juno-quote-expiry[data-state=expired] { color: var(--danger); background: #fff1f2; border-color: #f1c7ce; }
+.juno-quote-actions > :first-child { margin-inline-end: auto; }
+.juno-quote-actions > :last-child { margin-inline-start: 0; }
+.juno-conversion-side {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  margin: 0;
+  padding: 5px 8px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.juno-conversion-side legend { padding-inline: 4px; }
+.juno-conversion-side legend label { display: flex; align-items: center; gap: 5px; color: var(--text); }
+.juno-form .juno-conversion-side input[type=radio] { width: auto; min-block-size: 0; margin: 0; padding: 0; }
+.juno-conversion-side input[type=number]:disabled { background: var(--surface-2); }
+.juno-conversion-balances { display: flex; align-items: center; gap: 6px; }
+.juno-conversion-balances:has(p:empty) { display: none; }
+.juno-autocomplete-menu { box-sizing: border-box; right: auto; }
+.juno-conversion-status {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #e9edf0;
+  color: #344452;
+  font: 700 10px/1.3 var(--mono);
+}
+.juno-conversion-status[data-status="completed"] { background: #dbf3e7; color: #1b6542; }
+.juno-conversion-status[data-status="new"] { background: #fff0cf; color: #704600; }
+.juno-conversion-status[data-status="rejected"] { background: #fae3e3; color: #8d292b; }
+.dashboard-workspace > .juno-conversion-details { --dashboard-dialog-width: 39rem; }
+.juno-conversion-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+}
+.juno-conversion-terms,
+.juno-conversion-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.juno-conversion-terms {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-2);
+}
+.juno-conversion-detail { min-width: 0; }
+.juno-conversion-detail dt { margin-bottom: 3px; color: var(--muted); font-size: 11px; }
+.juno-conversion-detail dd { margin: 0; overflow-wrap: anywhere; }
+.juno-conversion-terms dd { font-size: 14px; font-weight: 700; }
+.juno-conversion-group { padding: 8px 0 2px; border-top: 1px solid var(--border); }
+.juno-conversion-group h3 { margin: 0 0 6px; font-size: 12px; }
 .juno-session > span { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; }
 .juno-form [name=invite_link] { width: 100%; }
