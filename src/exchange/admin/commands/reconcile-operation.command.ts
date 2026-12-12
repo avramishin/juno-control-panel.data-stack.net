@@ -39,7 +39,9 @@ export class ReconcileOperationCommand {
       }
       const updated = { ...current, status: SUBMISSION.submitted, exchange_id };
       await trx("exchange_operations").where({ id: row.id }).update({ status: updated.status, exchange_id });
-      await this.audit.append(trx, this.actor, withdrawal ? "withdrawal" : "conversion", "Reconciled exchange operation",
+      const subject = current.audit_subject ?? (withdrawal ? "withdrawal" : "conversion");
+      await this.audit.append(trx, this.actor, withdrawal ? "withdrawal" : "conversion",
+        `Confirmed exchange acceptance of ${subject}.`,
         { operation_id: row.id, exchange_id });
       return operationResponse(updated);
     });

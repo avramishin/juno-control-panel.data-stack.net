@@ -16,11 +16,16 @@ export class PageDto {
 export class ListDto extends PageDto {
   @IsOptional() @IsString() @MaxLength(100) search?: string;
 }
-export class ConversionListDto extends ListDto {
+export class DateRangeListDto extends ListDto {
   @IsOptional() @IsDateString({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/)
   from?: string;
   @IsOptional() @IsDateString({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/)
   to?: string;
+}
+export class PaymentListDto extends DateRangeListDto {
+  @IsOptional() @IsIn(["deposit", "withdrawal"]) type?: "deposit" | "withdrawal";
+  @IsOptional() @IsString() @Length(1, 32) currency_id?: string;
+  @IsOptional() @IsString() @Length(1, 100) wallet_id?: string;
 }
 export class BalanceDto {
   @IsString() @Length(1, 100) wallet_id = "MAIN";

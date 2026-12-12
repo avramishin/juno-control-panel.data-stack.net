@@ -11,10 +11,11 @@ import { logError } from "../common/logging";
 import { initializeDatabaseMigration } from "./migrations/001-initialize-database";
 
 import { removeInstallationCompletionMarker } from "./migrations/002-remove-installation-completion-marker";
+import { auditChangeContext } from "./migrations/003-audit-change-context";
 
 export const DATABASE = "database";
 
-const MIGRATIONS = [initializeDatabaseMigration, removeInstallationCompletionMarker] as const;
+const MIGRATIONS = [initializeDatabaseMigration, removeInstallationCompletionMarker, auditChangeContext] as const;
 const logger = new Logger("DatabaseModule");
 
 @Global()

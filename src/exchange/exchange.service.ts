@@ -136,7 +136,10 @@ export class ExchangeService {
       if (!changed) {
         throw new ConflictException("EXCHANGE_CONFIGURATION_CHANGED");
       }
-      await this.audit.append(trx, actor, "exchange_changed", "Updated exchange connection", {
+      const summary = current.name === verified.name
+        ? `Verified and replaced the connection settings for ${verified.name}.`
+        : `Renamed the exchange from ${current.name} to ${verified.name} and replaced its connection settings.`;
+      await this.audit.append(trx, actor, "exchange_changed", summary, {
         before: { name: current.name, graphql_url: current.graphql_url },
         after: { name: verified.name, graphql_url: verified.graphql_url },
       });
@@ -252,7 +255,11 @@ export class ExchangeService {
         if (/ERR_DUPLICATE_REQUEST/i.test(message)) {
           throw new ExchangeError("EXCHANGE_OUTCOME_UNKNOWN", true, diagnostic, upstreamMessage);
         }
-        if (!signed || /graphql validation|cannot query field|unknown argument/i.test(message)) {
+        // The exchange checks unsettled margin before it creates a withdrawal payment.
+        const withdrawalBlocked = (field === "create_withdrawal_crypto" || field === "create_withdrawal_fiat") &&
+          errors.some(({ message, extensions }) => extensions?.code === "GQL_ERR.PAYMENTS.UNSETTLED_MARGIN_DEBT" ||
+            /^Withdrawal blocked: unsettled margin balance exists on one or more wallets(?: \([0-9a-f]+\))?$/i.test(message.trim()));
+        if (!signed || withdrawalBlocked || /graphql validation|cannot query field|unknown argument/i.test(message)) {
           throw new ExchangeError("EXCHANGE_REQUEST_REJECTED", false, diagnostic, upstreamMessage);
         }
         throw new ExchangeError("EXCHANGE_OUTCOME_UNKNOWN", true, diagnostic, upstreamMessage);

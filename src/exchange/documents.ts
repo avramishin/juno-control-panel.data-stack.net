@@ -1,7 +1,10 @@
 export const LISTS = {
-  payments: `query Payments($pager: PagerInput, $search: String) {
-    payments(pager: $pager, search: $search) {
-      payment_id type currency_id amount fee_amount status wallet_id created_at_iso
+  payments: `query Payments($pager: PagerInput, $search: String, $type: PaymentType, $currency_id: String,
+    $wallet_id: String, $dateRange: DateRangeInput) {
+    payments(pager: $pager, search: $search, type: $type, currency_id: $currency_id, wallet_id: $wallet_id, dateRange: $dateRange) {
+      payment_id type currency_id amount body_amount fee_amount fees_included status wallet_id created_at_iso updated_at_iso
+      payment_route { name }
+      crypto_network crypto_address deposit_address crypto_transaction_id remote_txid reference message error_message
     }
   }`,
   conversions: `query Conversions($pager: PagerInput, $search: String, $dateRange: DateRangeInput) {

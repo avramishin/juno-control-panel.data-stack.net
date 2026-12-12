@@ -7,7 +7,7 @@ import type { AdminRequest } from "../../auth/admin/admin-session.guard";
 import { AuditService } from "../../audit/admin/audit.service";
 import { ExchangeService } from "../exchange.service";
 import { BALANCES, CONVERSION, CRYPTO_WITHDRAWAL, FIAT_WITHDRAWAL, LISTS, QUOTE, ROUTES, TRANSFER, WALLETS } from "../documents";
-import { BalanceDto, ConversionDto, ConversionListDto, ConversionQuoteDto, ExchangeDto, ListDto, TransferDto, WithdrawalDto } from "./dto/exchange.dto";
+import { BalanceDto, ConversionDto, ConversionQuoteDto, DateRangeListDto, ExchangeDto, ListDto, PaymentListDto, TransferDto, WithdrawalDto } from "./dto/exchange.dto";
 import { ReconcileOperationCommand } from "./commands/reconcile-operation.command";
 import { operationResponse, SubmitOperationCommand, type OperationRow } from "./commands/submit-operation.command";
 
@@ -21,7 +21,33 @@ interface Route {
   withdrawal_enabled: string;
 }
 interface Wallet { wallet_id: string; name: string; type: string }
-interface Quote { conversion_quote_id: string; expires_at_iso: string }
+interface Quote {
+  conversion_quote_id: string;
+  source_currency_id: string;
+  source_currency_amount: number;
+  target_currency_id: string;
+  target_currency_amount: number;
+  price: number;
+  fee_currency_id: string | null;
+  fee_currency_amount: number | null;
+  expires_at_iso: string;
+}
+
+/** Describes the quote with the amounts and price supplied by the exchange. */
+function quoteTerms(quote: Quote): string {
+  const amounts = `${quote.source_currency_amount} ${quote.source_currency_id} → ${quote.target_currency_amount} ${quote.target_currency_id}`;
+  const fee = quote.fee_currency_amount == null || !quote.fee_currency_id ? "" :
+    `, fee ${quote.fee_currency_amount} ${quote.fee_currency_id}`;
+  return `${amounts} at quoted price ${quote.price}${fee}`;
+}
+
+/** Validates the ordered UTC bounds and leaves the exchange default in effect when both are empty. */
+function exchangeDateRange({ from, to }: DateRangeListDto) {
+  if (from && to && Date.parse(from) > Date.parse(to)) {
+    throw new BadRequestException("From must be earlier than or equal to To.");
+  }
+  return from || to ? { time_from: from, time_to: to } : undefined;
+}
 
 @Access("read")
 @Controller("admin/v1")
@@ -45,20 +71,22 @@ export class ExchangeAdminController {
 
   /** Reads a page of recent payments. */
   @Get("payments")
-  payments(@Query() input: ListDto) {
-    return this.list("payments", input, { search: input.search });
+  payments(@Query() input: PaymentListDto) {
+    return this.list("payments", input, {
+      search: input.search?.trim() || undefined,
+      type: input.type,
+      currency_id: input.currency_id?.trim().toUpperCase() || undefined,
+      wallet_id: input.wallet_id,
+      dateRange: exchangeDateRange(input),
+    });
   }
 
   /** Reads a page of recent conversions. */
   @Get("conversions")
-  conversions(@Query() input: ConversionListDto) {
-    const { from, to, search } = input;
-    if (from && to && Date.parse(from) > Date.parse(to)) {
-      throw new BadRequestException("From must be earlier than or equal to To.");
-    }
+  conversions(@Query() input: DateRangeListDto) {
     return this.list("conversions", input, {
-      search: search?.trim() || undefined,
-      dateRange: from || to ? { time_from: from, time_to: to } : undefined,
+      search: input.search?.trim() || undefined,
+      dateRange: exchangeDateRange(input),
     });
   }
 
@@ -132,13 +160,16 @@ export class ExchangeAdminController {
     if (!Number.isFinite(expires_at.getTime()) || expires_at.getTime() <= Date.now()) {
       throw new BadGatewayException("EXCHANGE_QUOTE_EXPIRED");
     }
+    const audit_terms = quoteTerms(result);
     await this.audit.recordChange(async (trx) => {
       await trx("exchange_quotes").insert({
-        id: result.conversion_quote_id, admin_id: req.actor.id, connection_revision: row.revision, expires_at,
+        id: result.conversion_quote_id, admin_id: req.actor.id, connection_revision: row.revision, expires_at, audit_terms,
       });
-      await this.audit.append(trx, req.actor, "conversion_quote", "Requested a conversion quote",
+      await this.audit.append(trx, req.actor, "conversion_quote", `Requested a conversion quote for ${audit_terms}.`,
         { quote_id: result.conversion_quote_id, source, target, amount: amount.sellAmount ?? amount.buyAmount,
-          amount_side: hasSellAmount ? "sell" : "buy" });
+          amount_side: hasSellAmount ? "sell" : "buy", source_amount: result.source_currency_amount,
+          target_amount: result.target_currency_amount, price: result.price,
+          fee_amount: result.fee_currency_amount, fee_currency_id: result.fee_currency_id });
     });
     return result;
   }
@@ -149,6 +180,7 @@ export class ExchangeAdminController {
     return new SubmitOperationCommand(this.audit, this.exchange, await this.exchange.connection(), req.actor, input.operation_id,
       "conversion", "create_conversion_order", CONVERSION,
       { quote: input.conversion_quote_id, wallet: input.wallet_id, reference: input.operation_id }, "conversion_id",
+      `conversion in wallet ${input.wallet_id}`,
       { wallet_id: input.wallet_id, quote_id: input.conversion_quote_id }, input.conversion_quote_id).exec();
   }
 
@@ -161,6 +193,7 @@ export class ExchangeAdminController {
     return new SubmitOperationCommand(this.audit, this.exchange, await this.exchange.connection(), req.actor, input.operation_id,
       "transfer", "create_wallet_transfer", TRANSFER,
       { from: input.from_wallet_id, to: input.to_wallet_id, currency: input.currency_id, amount: input.amount }, "transfer_id",
+      `transfer of ${input.amount} ${input.currency_id} from wallet ${input.from_wallet_id} to wallet ${input.to_wallet_id}`,
       { from_wallet_id: input.from_wallet_id, to_wallet_id: input.to_wallet_id, currency_id: input.currency_id, amount: input.amount }).exec();
   }
 
@@ -195,7 +228,9 @@ export class ExchangeAdminController {
     }
     return new SubmitOperationCommand(this.audit, this.exchange, row, req.actor, input.operation_id,
       "withdrawal", `create_withdrawal_${input.kind}`, input.kind === "crypto" ? CRYPTO_WITHDRAWAL : FIAT_WITHDRAWAL, variables,
-      "payment_id", { kind: input.kind, wallet_id: input.wallet_id, currency_id: route.currency_id, amount: input.amount }).exec();
+      "payment_id", `${input.kind} withdrawal of ${input.amount} ${route.currency_id} from wallet ${input.wallet_id} via ${route.name}`,
+      { kind: input.kind, wallet_id: input.wallet_id, currency_id: route.currency_id, amount: input.amount,
+        route_id: route.payment_route_id }).exec();
   }
 
   /** Returns an operator's submission status for checking after a lost response. */

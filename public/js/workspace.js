@@ -9,15 +9,13 @@ const roles = [
   ["super_admin", "Super admin", "icon-lock"],
 ];
 const pageSize = 25;
-let nextConversionFormId = 0;
+let nextEditorFormId = 0;
 const columns = {
-  payments: [["created_at_iso", "Time (UTC)"], ["payment_id", "Payment", "stretch"], ["type", "Type"], ["currency_id", "Currency"],
-    ["amount", "Amount", "number"], ["fee_amount", "Fee", "number"], ["wallet_id", "Wallet"], ["status", "Status"]],
   balances: [["currency_id", "Currency"], ["free_balance", "Available", "number"],
     ["exposed_balance", "Exposed", "number"], ["total_balance", "Total", "number"]],
   conversions: [["created_at_iso", "Time (UTC)"], ["source_currency_id", "From"],
     ["source_currency_amount", "Amount sent", "number"], ["target_currency_id", "To"], ["target_currency_amount", "Amount received", "number"],
-    ["wallet_id", "Wallet", "stretch"], ["status", "Status", "conversion-status"]],
+    ["wallet_id", "Wallet", "stretch"], ["status", "Status", "", conversionStatus]],
   orders: [["created_at_iso", "Time (UTC)"], ["order_id", "Order", "stretch"], ["instrument_id", "Instrument"], ["side", "Side"],
     ["type", "Type"], ["quantity", "Quantity", "number"], ["price", "Price", "number"], ["wallet_id", "Wallet"], ["status", "Status"]],
   tickers: [["instrument_id", "Instrument"], ["name", "Name", "label"], ["ask", "Ask", "number"], ["bid", "Bid", "number"],
@@ -25,7 +23,7 @@ const columns = {
   admins: [["email", "Email", "label"], ["role", "Role"], ["active", "Status"], ["created_at", "Created (UTC)"]],
   invites: [["email", "Email", "label"], ["role", "Role"], ["expires_at", "Expires (UTC)"]],
   audit: [["occurred_at", "Time (UTC)"], ["admin_email", "Administrator", "label"], ["ip_address", "IP address"],
-    ["action", "Action"], ["summary", "Change", "label"]],
+    ["action", "Action"], ["summary", "Change", "audit-change"]],
 };
 
 /** Creates a UI node and inserts server data as text. */
@@ -102,7 +100,7 @@ function toolbar(parent) {
 /** Applies the same alignment and width policy to a column's header and cells. */
 function tableCell(tag, key, kind) {
   const classes = kind === "number" ? "table-compact table-number" :
-    kind === "label" || kind === "stretch" ? "" : "table-compact";
+    ["label", "stretch", "audit-change"].includes(kind) ? "" : "table-compact";
   const cell = node(tag, classes);
   cell.dataset.column = key;
   return cell;
@@ -137,17 +135,17 @@ function table(parent, definitions, rowAction) {
     const fragment = document.createDocumentFragment();
     for (const item of items) {
       const row = node("tr");
-      for (const [key, , kind] of definitions) {
+      for (const [key, , kind, format = display] of definitions) {
         const cell = tableCell("td", key, kind);
-        const value = display(item[key], key);
-        const label = node("span", kind === "label" ? "juno-cell-label" : "juno-cell-value");
-        if (kind === "conversion-status") {
-          label.append(conversionStatus(item[key]));
-          label.title = label.textContent;
-        } else {
-          label.textContent = value;
-          label.title = value;
+        if (kind === "audit-change") {
+          cell.append(node("span", "juno-audit-change", item[key]));
+          row.append(cell);
+          continue;
         }
+        const value = format(item[key], key);
+        const label = node("span", kind === "label" ? "juno-cell-label" : "juno-cell-value");
+        label.append(value);
+        label.title = label.textContent;
         cell.append(label);
         row.append(cell);
       }
@@ -278,13 +276,17 @@ function editor(parent, title, icon, modal = false) {
   dialog.setAttribute("aria-label", title);
   const body = node("div", "juno-editor-body");
   const form = node("form", "juno-form");
+  form.id = `${workspace.dataset.dashboardWindow}-editor-form-${nextEditorFormId++}`;
   form.method = "post";
   const status = node("p", "juno-status");
   status.setAttribute("role", "status");
   const controls = node("div", "juno-actions");
+  const secondaryActions = node("div", "juno-actions-secondary");
+  const primaryActions = node("div", "juno-actions-primary");
   const close = button("Close", "close");
   close.addEventListener("click", () => dialog.close());
-  controls.append(close);
+  primaryActions.append(close);
+  controls.append(secondaryActions, primaryActions);
   body.append(form, status);
   dialog.append(header, body, controls);
   workspace.append(dialog);
@@ -314,13 +316,24 @@ function editor(parent, title, icon, modal = false) {
       }
     });
   }
-  return { dialog, heading, form, status, controls };
+  /** Places an action in the footer and links external submit buttons to the form. */
+  function addAction(action, { primary = false } = {}) {
+    if (action.type === "submit") {
+      action.setAttribute("form", form.id);
+    }
+    (primary ? primaryActions : secondaryActions).append(action);
+  }
+
+  return { dialog, heading, form, status, controls, close, addAction };
 }
 
 /** Runs a form action while disabling duplicate submits. */
 function onSubmit(form, status, submit, execute) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (submit.form !== form || submit.disabled || submit.hidden) {
+      return;
+    }
     submit.disabled = true;
     status.textContent = "";
     try {
@@ -364,8 +377,14 @@ async function walletChoices() {
   });
 }
 
+/** Reads the latest balances for the selected trader wallet. */
+async function walletBalances(walletId, signal) {
+  const { items } = await api("/admin/v1/balances?" + new URLSearchParams({ wallet_id: walletId }), { signal });
+  return items;
+}
+
 /** Submits a financial move once and checks its recorded state if the response is lost. */
-async function submitOperation(path, data, status, controls, refresh) {
+async function submitOperation(path, data, view, refresh) {
   const id = crypto.randomUUID();
   const statusPath = "/admin/v1/operations/" + id;
   let result;
@@ -390,84 +409,105 @@ async function submitOperation(path, data, status, controls, refresh) {
   /** Updates the recorded status without submitting the financial move again. */
   function showResult(current) {
     if (current.status === "submitted") {
-      status.textContent = `Accepted by exchange · ${current.exchange_id}`;
+      view.status.textContent = `Accepted by exchange · ${current.exchange_id}`;
       refresh();
     } else {
-      status.textContent = `${current.status === "pending" ? "Awaiting confirmation" : "Exchange outcome unknown"}. Reference ${id}. Check the exchange before submitting again.`;
+      view.status.textContent = `${current.status === "pending" ? "Awaiting confirmation" : "Exchange outcome unknown"}. Reference ${id}. Check the exchange before submitting again.`;
     }
   }
   showResult(result);
   if (result.status !== "submitted") {
-    const check = button("Check status", "reload");
+    const check = button("Check status", "reload", "primary-button");
     check.addEventListener("click", async () => {
+      check.disabled = true;
       try {
-        showResult(await api(statusPath + "/reconcile", { method: "POST" }));
+        const current = await api(statusPath + "/reconcile", { method: "POST" });
+        showResult(current);
+        if (current.status === "submitted") {
+          check.remove();
+          view.close.focus({ preventScroll: true });
+        }
       } catch (error) {
         showError(error);
+      } finally {
+        check.disabled = false;
       }
     });
-    controls.prepend(check);
+    view.addAction(check, { primary: true });
+    return check;
   }
-  return result;
 }
 
 /** Adds a confirmation stage before sending a financial mutation. */
-function confirm(form, submit, summary) {
+function confirm(view, submit, summary) {
   const review = node("p", "juno-status", summary);
   const confirmButton = button("Confirm submission", "check", "primary-button", "submit");
   const back = button("Edit", "edit");
-  const actions = node("div", "juno-review-actions");
-  actions.append(confirmButton, back);
-  const previous = [...form.children].map((element) => [element, element.hidden]);
+  const editingActions = [...view.controls.querySelectorAll("button")].filter((action) => action !== view.close);
+  const previous = [...view.form.children, ...editingActions].map((element) => [element, element.hidden]);
   for (const [element] of previous) {
     element.hidden = true;
   }
-  form.append(review, actions);
+  submit.disabled = true;
+  view.form.append(review);
+  view.addAction(back);
+  view.addAction(confirmButton, { primary: true });
   confirmButton.focus();
   back.addEventListener("click", () => {
     review.remove();
-    actions.remove();
+    confirmButton.remove();
+    back.remove();
     for (const [element, hidden] of previous) {
       element.hidden = hidden;
     }
+    submit.disabled = false;
     submit.focus();
   });
-  return { confirmButton, back };
+
+  /** Clears the completed confirmation while keeping the result and footer actions. */
+  function finish() {
+    view.form.replaceChildren();
+    confirmButton.remove();
+    back.remove();
+    for (const action of editingActions) {
+      action.remove();
+    }
+  }
+
+  return { confirmButton, back, finish };
 }
 
-/** Connects a two-stage financial form to an operation endpoint. */
-function financialForm(view, path, submit, prepare, refresh) {
+/** Connects the transfer form to its two-stage submission. */
+function transferForm(view, submit, prepare, refresh) {
   let review;
   view.form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    view.status.textContent = "";
-    const values = Object.fromEntries(new FormData(view.form));
     if (!review?.confirmButton.isConnected) {
-      const { summary } = prepare(values);
-      review = confirm(view.form, submit, summary);
+      if (event.submitter === submit) {
+        view.status.textContent = "";
+        const { summary } = prepare(Object.fromEntries(new FormData(view.form)));
+        review = confirm(view, submit, summary);
+      }
       return;
     }
+    if (event.submitter !== review.confirmButton || review.confirmButton.disabled) {
+      return;
+    }
+    view.status.textContent = "";
+    const values = Object.fromEntries(new FormData(view.form));
     review.confirmButton.disabled = true;
     review.back.disabled = true;
     try {
       const { data } = prepare(values);
-      await submitOperation(path, data, view.status, view.controls, refresh);
-      view.form.replaceChildren();
+      const check = await submitOperation("/admin/v1/transfers", data, view, refresh);
+      review.finish();
       if (view.dialog.open) {
-        view.controls.lastElementChild.focus({ preventScroll: true });
+        (check ?? view.close).focus({ preventScroll: true });
       }
     } catch (error) {
       showError(error);
       review.back.disabled = false;
       review.back.click();
-      if ((error.code ?? error.message) === "TRADER_AUTHENTICATOR_REQUIRED") {
-        const input = view.form.elements.namedItem("trader_totp");
-        if (input) {
-          input.value = "";
-          input.closest("label").hidden = false;
-          input.focus();
-        }
-      }
     }
   });
 }
@@ -481,6 +521,14 @@ async function withdrawal(parent, refresh) {
   const route = field("payment_route_id", "Payment route", { choices: [], className: "juno-wide-field" });
   const wallet = field("wallet_id", "Wallet", { choices: wallets });
   const amount = field("amount", "Amount", { type: "number" });
+  const available = node("div", "juno-withdrawal-balance");
+  const balanceValue = node("span", "juno-withdrawal-balance-value");
+  balanceValue.id = `${view.form.id}-available-balance`;
+  balanceValue.setAttribute("role", "status");
+  amount.input.setAttribute("aria-describedby", balanceValue.id);
+  available.append(node("span", "juno-withdrawal-balance-label", "Available balance"), balanceValue);
+  available.hidden = true;
+  let balanceRequest;
   const address = field("crypto_address", "Destination address", { maxLength: 512, className: "juno-wide-field" });
   const tag = field("crypto_address_tag_value", "Network memo or tag", { required: false });
   const traderCode = field("trader_totp", "Trader account authenticator code",
@@ -488,11 +536,13 @@ async function withdrawal(parent, refresh) {
   const showCode = button("Enter trader authenticator code", "lock");
   traderCode.wrapper.hidden = !routeData.payments_mfa;
   showCode.hidden = routeData.payments_mfa;
-  showCode.addEventListener("click", () => {
+  /** Reveals the trader account's separate authenticator field. */
+  function revealTraderCode() {
     showCode.hidden = true;
     traderCode.wrapper.hidden = false;
     traderCode.input.focus();
-  });
+  }
+  showCode.addEventListener("click", revealTraderCode);
   traderCode.input.inputMode = "numeric";
   traderCode.input.pattern = "[0-9]{6}";
   traderCode.wrapper.append(node("small", "", "Enter the code from the authenticator linked to the trader account on the exchange. This is separate from your Juno sign-in code."));
@@ -506,26 +556,61 @@ async function withdrawal(parent, refresh) {
     field("fiat_beneficiary_country", "Beneficiary country", { required: false }),
     field("fiat_beneficiary_address_line_1", "Beneficiary address", { required: false }),
   ];
-  const continueButton = button("Review withdrawal", "details", "primary-button", "submit");
-  view.form.append(kind.wrapper, wallet.wrapper, route.wrapper, amount.wrapper, address.wrapper, tag.wrapper,
-    ...fiat.map(({ wrapper }) => wrapper), showCode, traderCode.wrapper, continueButton);
+  const submit = button("Submit withdrawal", "check", "primary-button", "submit");
+  view.form.append(kind.wrapper, wallet.wrapper, route.wrapper, amount.wrapper, available, address.wrapper, tag.wrapper,
+    ...fiat.map(({ wrapper }) => wrapper), traderCode.wrapper);
+  view.addAction(showCode);
+  view.addAction(submit, { primary: true });
+
+  /** Finds the route within its withdrawal type. */
+  function findRoute(withdrawalKind, id) {
+    return routeData.items.find((item) => item.kind === withdrawalKind && item.payment_route_id === id);
+  }
+
+  /** Shows only the selected currency's free balance and discards superseded requests. */
+  async function loadAvailableBalance() {
+    balanceRequest?.abort();
+    const currency = findRoute(kind.input.value, route.input.value)?.currency_id;
+    const walletId = wallet.input.value;
+    available.hidden = !currency || !walletId;
+    if (available.hidden) {
+      balanceValue.textContent = "";
+      return;
+    }
+    const request = new AbortController();
+    balanceRequest = request;
+    balanceValue.textContent = "Loading…";
+    try {
+      const items = await walletBalances(walletId, request.signal);
+      if (!request.signal.aborted && view.dialog.open) {
+        const freeBalance = items.find((item) => item.currency_id === currency)?.free_balance;
+        balanceValue.textContent = freeBalance == null ? "Unavailable" : amountWithCurrency(freeBalance, currency);
+      }
+    } catch (error) {
+      if (!request.signal.aborted && view.dialog.open) {
+        balanceValue.textContent = "Unavailable";
+        showError(error);
+      }
+    }
+  }
 
   /** Applies the route's destination requirements to the form. */
   function updateDestination() {
     const isCrypto = kind.input.value === "crypto";
     address.wrapper.hidden = address.input.disabled = !isCrypto;
-    const tagType = routeData.items.find((item) => item.payment_route_id === route.input.value)?.crypto_address_tag_type;
+    const tagType = findRoute(kind.input.value, route.input.value)?.crypto_address_tag_type;
     tag.input.required = !!tagType;
     tag.wrapper.hidden = tag.input.disabled = !isCrypto || !tagType;
     for (const entry of fiat) {
       entry.wrapper.hidden = entry.input.disabled = isCrypto;
     }
-    continueButton.disabled = !route.input.value;
+    submit.disabled = !route.input.value;
     if (!route.input.value) {
       view.status.textContent = "No enabled withdrawal routes for this type.";
     } else {
       view.status.textContent = "";
     }
+    void loadAvailableBalance();
   }
 
   /** Shows only active routes for the selected withdrawal type. */
@@ -538,22 +623,46 @@ async function withdrawal(parent, refresh) {
   }
   kind.input.addEventListener("change", filterRoutes);
   route.input.addEventListener("change", updateDestination);
+  wallet.input.addEventListener("change", loadAvailableBalance);
+  view.dialog.addEventListener("close", () => balanceRequest?.abort(), { once: true });
   filterRoutes();
   enhance(kind, wallet, route);
-  financialForm(view, "/admin/v1/withdrawals", continueButton, (values) => {
+  /** Submits the filled withdrawal directly and leaves fields in place on rejection. */
+  onSubmit(view.form, view.status, submit, async (values) => {
     const { kind, payment_route_id, wallet_id, amount, crypto_address, crypto_address_tag_value, trader_totp, ...bank } = values;
     const data = { kind, payment_route_id, wallet_id, amount: Number(amount), ...(trader_totp ? { trader_totp } : {}) };
-    let destination;
     if (kind === "crypto") {
       Object.assign(data, { crypto_address, ...(crypto_address_tag_value ? { crypto_address_tag_value } : {}) });
-      destination = crypto_address + (crypto_address_tag_value ? ` · tag ${crypto_address_tag_value}` : "");
     } else {
       data.properties = Object.entries(bank).filter(([, value]) => value.trim()).map(([name, value]) => ({ name, value }));
-      destination = `${bank.fiat_beneficiary_name} · ${bank.fiat_bank_iban || bank.fiat_beneficiary_account_number || "missing account number"}`;
     }
-    const selected = routeData.items.find((item) => item.payment_route_id === payment_route_id);
-    return { data, summary: `Withdraw ${amount} ${selected?.currency_id ?? ""} from ${wallet_id} to ${destination}.` };
-  }, refresh);
+    view.status.textContent = "Submitting withdrawal…";
+    view.form.inert = true;
+    showCode.disabled = true;
+    let needsTraderCode = false;
+    try {
+      const check = await submitOperation("/admin/v1/withdrawals", data, view, refresh);
+      balanceRequest?.abort();
+      view.form.replaceChildren();
+      submit.remove();
+      showCode.remove();
+      if (view.dialog.open) {
+        (check ?? view.close).focus({ preventScroll: true });
+      }
+    } catch (error) {
+      view.status.textContent = "";
+      needsTraderCode = (error.code ?? error.message) === "TRADER_AUTHENTICATOR_REQUIRED";
+      throw error;
+    } finally {
+      view.form.inert = false;
+      showCode.disabled = false;
+      if (needsTraderCode && view.dialog.open) {
+        traderCode.input.value = "";
+        traderCode.input.required = true;
+        revealTraderCode();
+      }
+    }
+  });
 }
 
 /** Opens the wallet-to-wallet transfer form. */
@@ -571,9 +680,10 @@ async function transfer(parent, selected, refresh) {
   const currency = field("currency_id", "Currency", { maxLength: 32 });
   const amount = field("amount", "Amount", { type: "number" });
   const submit = button("Review transfer", "details", "primary-button", "submit");
-  view.form.append(from.wrapper, to.wrapper, currency.wrapper, amount.wrapper, submit);
+  view.form.append(from.wrapper, to.wrapper, currency.wrapper, amount.wrapper);
+  view.addAction(submit, { primary: true });
   enhance(from, to);
-  financialForm(view, "/admin/v1/transfers", submit, (values) => ({
+  transferForm(view, submit, (values) => ({
     data: { ...values, amount: Number(values.amount) },
     summary: `Transfer ${values.amount} ${values.currency_id} from ${values.from_wallet_id} to ${values.to_wallet_id}.`,
   }), refresh);
@@ -592,17 +702,14 @@ async function conversion(parent, refresh) {
   const sell = conversionSide("Sell", source, sellAmount);
   const buy = conversionSide("Buy", target, buyAmount);
   sell.mode.checked = true;
-  const balanceMessage = node("p", "juno-status");
+  const balanceMessage = node("p", "juno-status juno-conversion-balances");
   balanceMessage.setAttribute("role", "status");
   const retryBalances = toolbarButton("Reload wallet balances", "reload");
   retryBalances.hidden = true;
-  const balanceStatus = node("div", "juno-conversion-balances");
-  balanceStatus.append(balanceMessage, retryBalances);
   const request = button("Get quote", "details", "primary-button", "submit");
-  view.form.id = `conversion-quote-form-${nextConversionFormId++}`;
-  request.setAttribute("form", view.form.id);
-  view.form.append(wallet.wrapper, balanceStatus, sell.group, buy.group);
-  view.controls.append(request);
+  view.form.append(wallet.wrapper, balanceMessage, sell.group, buy.group);
+  view.addAction(retryBalances);
+  view.addAction(request, { primary: true });
   wallet.input.placeholder = "Search wallets";
   source.input.placeholder = target.input.placeholder = "Search currency";
   const wallets = attachAutocomplete(wallet.input, loadBalances);
@@ -644,8 +751,7 @@ async function conversion(parent, refresh) {
     }
     balanceMessage.textContent = "Loading wallet balances…";
     try {
-      const { items } = await api("/admin/v1/balances?" + new URLSearchParams({ wallet_id: walletId }),
-        { signal: pending.signal });
+      const items = await walletBalances(walletId, pending.signal);
       if (pending.signal.aborted) {
         return;
       }
@@ -695,10 +801,10 @@ async function conversion(parent, refresh) {
     view.dialog.setAttribute("aria-label", view.heading.textContent);
     view.dialog.classList.add("juno-conversion-reviewing");
     view.status.before(review);
-    view.controls.classList.add("juno-quote-actions");
-    view.controls.prepend(back);
-    view.controls.append(accept);
+    view.addAction(back);
+    view.addAction(accept, { primary: true });
     let sending = false;
+    let statusCheck;
 
     /** Shows the remaining quote lifetime and prevents late confirmation. */
     function tick() {
@@ -721,7 +827,7 @@ async function conversion(parent, refresh) {
       for (const element of [review, accept, back]) {
         element.remove();
       }
-      view.controls.classList.remove("juno-quote-actions");
+      statusCheck?.remove();
       view.dialog.classList.remove("juno-conversion-reviewing");
       view.heading.textContent = "Create conversion";
       view.dialog.setAttribute("aria-label", view.heading.textContent);
@@ -739,8 +845,8 @@ async function conversion(parent, refresh) {
       back.disabled = true;
       tick();
       try {
-        await submitOperation("/admin/v1/conversions", { conversion_quote_id: quote.conversion_quote_id, wallet_id },
-          view.status, view.controls, refresh);
+        statusCheck = await submitOperation("/admin/v1/conversions",
+          { conversion_quote_id: quote.conversion_quote_id, wallet_id }, view, refresh);
       } catch (error) {
         showError(error);
       } finally {
@@ -749,7 +855,7 @@ async function conversion(parent, refresh) {
         expiry.hidden = true;
         accept.remove();
         if (view.dialog.open) {
-          back.focus({ preventScroll: true });
+          (statusCheck ?? back).focus({ preventScroll: true });
         }
       }
     });
@@ -822,22 +928,86 @@ function enhance(...fields) {
   }
 }
 
-/** Mounts payment history with the role-gated withdrawal action. */
-function payments(parent, trade) {
-  const bar = toolbar(parent);
-  const search = field("search", "Search payments", { type: "search", required: false, className: "juno-search" });
-  bar.append(search.wrapper);
-  let term = "";
-  const page = paged(parent, bar, "payments", columns.payments, () => ({ search: term }));
-  debounce(search.input, () => {
-    const next = search.input.value.trim();
-    if (next !== term) {
-      term = next;
-      page.reset();
-    }
+/** Mounts payment history, exchange-side filters and the role-gated withdrawal action. */
+async function payments(parent, trade) {
+  const wallets = await walletChoices().catch((error) => {
+    showError(error);
+    return [];
   });
+  if (!wallets.some(([id]) => id === "MAIN")) {
+    wallets.unshift(["MAIN", "MAIN", "icon-assets"]);
+  }
+  const walletNames = new Map(wallets);
+  /** Resolves a wallet name and keeps an unknown historical wallet identifiable. */
+  function walletName(id) {
+    return walletNames.get(id) ?? id ?? "MAIN";
+  }
+  const definitions = [
+    ["created_at_iso", "Time (UTC)"], ["type", "Type", "", paymentTypeBadge], ["currency_id", "Currency"],
+    ["amount", "Amount", "number"], ["fee_amount", "Fee", "number"], ["wallet_id", "Wallet", "label", walletName],
+    ["status", "Status", "", paymentStatusBadge],
+  ];
+  const bar = toolbar(parent);
+  const form = node("form", "juno-toolbar juno-payment-filters");
+  const search = field("search", "Search payments", { type: "search", required: false, maxLength: 100, className: "juno-search" });
+  const type = field("type", "Type", {
+    choices: [["", "All types", "icon-filter"], ["deposit", "Deposit", "icon-assets"], ["withdrawal", "Withdrawal", "icon-prices"]],
+    required: false, className: "juno-payment-type-filter",
+  });
+  const currency = field("currency_id", "Currency", { required: false, maxLength: 32, className: "juno-payment-currency-filter" });
+  currency.input.placeholder = "e.g. BTC";
+  const wallet = field("wallet_id", "Wallet", {
+    choices: [["", "All wallets", "icon-filter"], ...wallets], required: false, className: "juno-payment-wallet-filter",
+  });
+  const from = field("from", "From (local time)", { required: false, maxLength: 19, className: "juno-payment-date-filter" });
+  const to = field("to", "To (local time)", { required: false, maxLength: 19, className: "juno-payment-date-filter" });
+  const reset = button("Reset", "remove");
+  form.append(search.wrapper, type.wrapper, currency.wrapper, wallet.wrapper, from.wrapper, to.wrapper, reset);
+  bar.append(form);
+  enhance(type, wallet);
+  const range = window.DashboardDateRange.attach(form);
+  const rangeError = node("p", "juno-status juno-conversion-range-notice juno-conversion-range-error");
+  rangeError.id = "payments-date-range-error";
+  rangeError.setAttribute("role", "status");
+  rangeError.hidden = true;
+  from.input.setAttribute("aria-describedby", rangeError.id);
+  to.input.setAttribute("aria-describedby", rangeError.id);
+  bar.append(rangeError);
+  let filters = {};
+  const page = paged(parent, bar, "payments", definitions, () => filters, (item) =>
+    detailsAction("View payment details", () => paymentDetails(parent, item, walletName(item.wallet_id))));
   if (trade) {
     createAction(bar, "Create withdrawal", () => withdrawal(parent, page.load));
+  }
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    update(true);
+  });
+  reset.addEventListener("click", () => {
+    form.reset();
+    update();
+  });
+  debounce(form, update);
+
+  /** Applies changed filters from the first page, preserving valid dates during edits. */
+  function update(focusInvalid = false) {
+    const query = new URLSearchParams(filters);
+    for (const [key, value] of Object.entries({
+      search: search.input.value.trim(), type: type.input.value,
+      currency_id: currency.input.value.trim().toUpperCase(), wallet_id: wallet.input.value,
+    })) {
+      if (value) {
+        query.set(key, value);
+      } else {
+        query.delete(key);
+      }
+    }
+    writeDateFilters(range, query, rangeError, focusInvalid);
+    const next = Object.fromEntries(query);
+    if (JSON.stringify(filters) !== JSON.stringify(next)) {
+      filters = next;
+      page.reset();
+    }
   }
 }
 
@@ -858,10 +1028,9 @@ async function balances(parent, trade) {
     const request = new AbortController();
     current = request;
     try {
-      const result = await api("/admin/v1/balances?wallet_id=" + encodeURIComponent(wallet.input.value),
-        { signal: request.signal });
+      const items = await walletBalances(wallet.input.value, request.signal);
       if (current === request) {
-        render(result.items);
+        render(items);
       }
     } catch (error) {
       if (!request.signal.aborted) {
@@ -906,15 +1075,9 @@ function conversions(parent, trade) {
   let filters = Object.fromEntries(initialQuery);
   let initialFiltersUntouched = true;
   let triedOlderHistory = false;
-  const page = paged(parent, bar, "conversions", columns.conversions, () => filters, (item) => {
-    const cell = node("td", "table-actions-column");
-    const details = button("", "details", "details-button");
-    details.setAttribute("aria-label", "View conversion details");
-    details.title = "View conversion details";
-    details.addEventListener("click", () => conversionDetails(parent, item));
-    cell.append(details);
-    return cell;
-  }, { onEmpty: showOlderHistory, emptyMessage: "No conversions in this date range" });
+  const page = paged(parent, bar, "conversions", columns.conversions, () => filters, (item) =>
+    detailsAction("View conversion details", () => conversionDetails(parent, item)),
+  { onEmpty: showOlderHistory, emptyMessage: "No conversions in this date range" });
   if (trade) {
     createAction(bar, "Create conversion", () => conversion(parent, page.load));
   }
@@ -967,17 +1130,7 @@ function conversions(parent, trade) {
     notice.hidden = true;
     const query = new URLSearchParams(filters);
     query.set("search", search.input.value.trim());
-    try {
-      range.writeQuery(query, focusInvalid);
-      rangeError.textContent = "";
-      rangeError.hidden = true;
-    } catch (error) {
-      rangeError.hidden = false;
-      rangeError.textContent = `${error.message} Using the last valid date range.`;
-      if (focusInvalid) {
-        showError(error);
-      }
-    }
+    writeDateFilters(range, query, rangeError, focusInvalid);
     const next = Object.fromEntries(query);
     if (JSON.stringify(next) !== JSON.stringify(filters)) {
       filters = next;
@@ -986,12 +1139,96 @@ function conversions(parent, trade) {
   }
 }
 
+/** Updates valid date bounds and explains when the current request keeps the previous range. */
+function writeDateFilters(range, query, notice, focusInvalid) {
+  try {
+    range.writeQuery(query, focusInvalid);
+    notice.textContent = "";
+    notice.hidden = true;
+  } catch (error) {
+    notice.hidden = false;
+    notice.textContent = `${error.message} Using the last valid date range.`;
+    if (focusInvalid) {
+      showError(error);
+    }
+  }
+}
+
+/** Provides the details action at the right edge of a history row. */
+function detailsAction(label, open) {
+  const cell = node("td", "table-actions-column");
+  const details = button("", "details", "details-button");
+  details.setAttribute("aria-label", label);
+  details.title = label;
+  details.addEventListener("click", open);
+  cell.append(details);
+  return cell;
+}
+
+/** Renders exchange labels as uppercase text with a styling key. */
+function historyBadge(value, category, className) {
+  const code = String(value ?? "unknown").toLowerCase();
+  const badge = node("span", className, code.replaceAll("_", " ").toUpperCase());
+  badge.dataset[category] = code;
+  return badge;
+}
+
+/** Colors the two kinds of payment independently of their status. */
+function paymentTypeBadge(value) {
+  return historyBadge(value, "type", "juno-history-badge juno-payment-type");
+}
+
+/** Uses the shared history colors for payment statuses. */
+function paymentStatusBadge(value) {
+  return historyBadge(value, "status", "juno-history-badge juno-payment-status");
+}
+
 /** Uses color and text together to communicate the exchange's conversion status. */
 function conversionStatus(value) {
-  const status = String(value ?? "unknown").toLowerCase();
-  const badge = node("span", "juno-conversion-status", status.toUpperCase());
-  badge.dataset.status = status;
-  return badge;
+  return historyBadge(value, "status", "juno-history-badge juno-conversion-status");
+}
+
+/** Groups the payment amount, handling terms, optional network data and references. */
+function paymentDetails(parent, item, walletName) {
+  const view = editor(parent, "Payment details", "prices", true);
+  view.dialog.classList.add("juno-conversion-details");
+  const summary = node("div", "juno-conversion-summary");
+  const badges = node("div", "juno-payment-badges");
+  badges.append(paymentTypeBadge(item.type), paymentStatusBadge(item.status));
+  summary.append(badges, node("span", "", `${display(item.created_at_iso, "created_at_iso")} UTC`));
+  const terms = node("dl", "juno-conversion-terms");
+  terms.append(
+    detailValue("Amount", amountWithCurrency(item.amount, item.currency_id)),
+    detailValue("Fee", amountWithCurrency(item.fee_amount, item.currency_id)),
+    detailValue("Wallet", walletName),
+  );
+  view.form.append(summary, terms);
+  if (item.error_message || item.message) {
+    view.form.append(detailsGroup("Exchange message", [
+      ...(item.error_message ? [["Error", item.error_message]] : []),
+      ...(item.message ? [["Message", item.message]] : []),
+    ]));
+  }
+  view.form.append(detailsGroup("Processing", [
+    ["Payment route", item.payment_route?.name ?? "—"],
+    ["Net amount", amountWithCurrency(item.body_amount, item.currency_id)],
+    ["Fees included", item.fees_included == null ? "—" : item.fees_included === "on" ? "Yes" : "No"],
+    ["Updated (UTC)", display(item.updated_at_iso, "updated_at_iso")],
+  ]));
+  const address = item.type === "deposit" ? item.deposit_address ?? item.crypto_address : item.crypto_address;
+  const network = [
+    ["Network", item.crypto_network],
+    [item.type === "deposit" ? "Deposit address" : "Destination address", address],
+    ["Transaction ID", item.crypto_transaction_id],
+  ].filter(([, value]) => value);
+  if (network.length) {
+    view.form.append(detailsGroup("Blockchain", network));
+  }
+  view.form.append(detailsGroup("References", [
+    ["Payment ID", display(item.payment_id, "payment_id")],
+    ...(item.reference ? [["Reference", item.reference]] : []),
+    ...(item.remote_txid ? [["Provider transaction ID", item.remote_txid]] : []),
+  ]));
 }
 
 /** Displays the conversion outcome and financial terms before tracking references. */
@@ -1151,7 +1388,8 @@ function inviteEditor(parent, refresh) {
   const email = field("email", "Email", { type: "email", maxLength: 254 });
   const role = field("role", "Role", { choices: roles });
   const submit = button("Create invitation", "add", "primary-button", "submit");
-  view.form.append(email.wrapper, role.wrapper, submit);
+  view.form.append(email.wrapper, role.wrapper);
+  view.addAction(submit, { primary: true });
   enhance(role);
   onSubmit(view.form, view.status, submit, async (input) => {
     const result = await api("/admin/v1/invites", { method: "POST", body: input });
@@ -1166,7 +1404,9 @@ function inviteEditor(parent, refresh) {
         link.input.select();
       }
     });
-    view.form.replaceChildren(link.wrapper, copy);
+    view.form.replaceChildren(link.wrapper);
+    submit.remove();
+    view.addAction(copy, { primary: true });
     view.status.textContent = `Expires ${display(result.expires_at, "expires_at")} UTC. Send this link to the invited administrator.`;
     link.input.select();
     refresh();
@@ -1177,7 +1417,8 @@ function inviteEditor(parent, refresh) {
 function confirmAccess(parent, title, caption, method, endpoint, input, refresh) {
   const view = editor(parent, title, "lock", true);
   const submit = button("Confirm", "check", "primary-button", "submit");
-  view.form.append(node("p", "", caption), submit);
+  view.form.append(node("p", "", caption));
+  view.addAction(submit, { primary: true });
   onSubmit(view.form, view.status, submit, async () => {
     await api("/admin/v1/" + endpoint, { method, body: input });
     view.dialog.close();
@@ -1192,7 +1433,8 @@ function roleEditor(parent, admin, refresh) {
   const role = field("role", admin.email, { choices: roles });
   role.input.value = admin.role;
   const submit = button("Save role", "save", "primary-button", "submit");
-  view.form.append(role.wrapper, submit);
+  view.form.append(role.wrapper);
+  view.addAction(submit, { primary: true });
   enhance(role);
   onSubmit(view.form, view.status, submit, async (input) => {
     await api(`/admin/v1/administrators/${admin.id}/role`, { method: "PATCH", body: input });

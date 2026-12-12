@@ -196,6 +196,51 @@ test("the proxy exposes the current GraphQL messages without credentials, extens
   });
 });
 
+test("a margin-blocked withdrawal is rejected while ambiguous submissions stay unknown", async (t) => {
+  const service = new ExchangeService({}, key, {});
+  const row = {
+    graphql_url: url, revision: 1,
+    api_key_encrypted: AESUtils.encrypt(key, "fixture-api-key"),
+    api_secret_encrypted: AESUtils.encrypt(key, "fixture-secret"),
+  };
+  const marginMessage = "Withdrawal blocked: unsettled margin balance exists on one or more wallets (A2B3D535)";
+  let errors;
+  t.mock.method(globalThis, "fetch", async (_destination, init) => {
+    const { query } = JSON.parse(init.body);
+    if (query.includes("service_signin_v2")) {
+      return result({ service_signin_v2: { session_token: "fixture-token", expires_at: Date.now() / 1000 + 300 } });
+    }
+    if (!errors) {
+      throw new DOMException("request timed out", "TimeoutError");
+    }
+    return new Response(JSON.stringify({ errors }), { headers: { "Content-Type": "application/json" } });
+  });
+  const scenarios = [
+    { field: "create_withdrawal_crypto", document: documents.CRYPTO_WITHDRAWAL,
+      errors: [{ message: marginMessage }], code: "EXCHANGE_REQUEST_REJECTED", message: marginMessage },
+    { field: "create_withdrawal_fiat", document: documents.FIAT_WITHDRAWAL,
+      errors: [{ message: "Outstanding margin debt", extensions: { code: "GQL_ERR.PAYMENTS.UNSETTLED_MARGIN_DEBT" } }],
+      code: "EXCHANGE_REQUEST_REJECTED", message: "Outstanding margin debt" },
+    { field: "create_withdrawal_crypto", document: documents.CRYPTO_WITHDRAWAL,
+      errors: [{ message: "ERR_DUPLICATE_REQUEST" }, { message: marginMessage }], code: "EXCHANGE_OUTCOME_UNKNOWN" },
+    { field: "create_withdrawal_crypto", document: documents.CRYPTO_WITHDRAWAL,
+      errors: [{ message: "An unexpected error occurred", extensions: { code: "INTERNAL_SERVER_ERROR" } }],
+      code: "EXCHANGE_OUTCOME_UNKNOWN" },
+    { field: "create_withdrawal_crypto", document: documents.CRYPTO_WITHDRAWAL, code: "EXCHANGE_OUTCOME_UNKNOWN" },
+  ];
+  for (const scenario of scenarios) {
+    errors = scenario.errors;
+    await assert.rejects(service.request(row, scenario.field, scenario.document, {}, "fixture-operation"), (error) => {
+      assert.equal(error.code, scenario.code);
+      assert.equal(error.uncertain, scenario.code === "EXCHANGE_OUTCOME_UNKNOWN");
+      if (scenario.message) {
+        assert.equal(error.message, scenario.message);
+      }
+      return true;
+    });
+  }
+});
+
 test("conversion history forwards UTC bounds and search together with pagination", async () => {
   const { ExchangeAdminController } = require("../dist/exchange/admin/exchange.admin.controller");
   const calls = [];
@@ -219,21 +264,58 @@ test("conversion history forwards UTC bounds and search together with pagination
   assert.equal(calls.length, 1);
 });
 
+test("payment filters are validated and sent together with exchange pagination", async () => {
+  const { ExchangeAdminController } = require("../dist/exchange/admin/exchange.admin.controller");
+  const { PaymentListDto } = require("../dist/exchange/admin/dto/exchange.dto");
+  const { ValidationPipe } = require("@nestjs/common");
+  const row = { id: 1 };
+  const calls = [];
+  const controller = new ExchangeAdminController({
+    connection: async () => row,
+    request: async (...args) => {
+      calls.push(args);
+      return [{ payment_id: "one" }, { payment_id: "two" }];
+    },
+  });
+  const pipe = new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true });
+  const from = "2026-11-12T10:00:00.000Z";
+  const to = "2026-12-13T10:00:00.000Z";
+  /** Applies the REST validation used before the controller receives a query. */
+  const resolve = (data) => pipe.transform(data, { type: "query", metatype: PaymentListDto });
+  const query = await resolve({ page: "3", limit: "1", type: "withdrawal", currency_id: " btc ",
+    wallet_id: "operations-wallet", search: " reference ", from, to });
+  assert.deepEqual(await controller.payments(query), { items: [{ payment_id: "one" }], has_more: true });
+  assert.deepEqual(calls, [[row, "payments", documents.LISTS.payments, {
+    pager: { offset: 2, limit: 2 }, type: "withdrawal", currency_id: "BTC", wallet_id: "operations-wallet",
+    search: "reference", dateRange: { time_from: from, time_to: to },
+  }]]);
+  await assert.rejects(resolve({ type: "unrecognized" }), { status: 400 });
+  await assert.rejects(resolve({ from: "2026-11-12 10:00:00" }), { status: 400 });
+  assert.throws(() => controller.payments({ ...query, from: to, to: from }), /From must be earlier/);
+  assert.equal(calls.length, 1);
+});
+
 test("conversion quotes forward exactly one positive amount to the exchange", async () => {
   const { ExchangeAdminController } = require("../dist/exchange/admin/exchange.admin.controller");
   const { ConversionQuoteDto } = require("../dist/exchange/admin/dto/exchange.dto");
   const { ValidationPipe } = require("@nestjs/common");
   const calls = [];
+  const summaries = [];
+  const savedQuotes = [];
   const exchange = {
     connection: async () => ({ revision: 1 }),
     request: async (_row, _field, _document, variables) => {
       calls.push(variables);
-      return { conversion_quote_id: "fixture-quote", expires_at_iso: new Date(Date.now() + 60_000).toISOString() };
+      return {
+        conversion_quote_id: "fixture-quote", expires_at_iso: new Date(Date.now() + 60_000).toISOString(),
+        source_currency_id: "BTC", source_currency_amount: 0.125,
+        target_currency_id: "XRP", target_currency_amount: 100, price: 800, fee_currency_id: "XRP", fee_currency_amount: 0,
+      };
     },
   };
   const audit = {
-    recordChange: async (run) => run(() => ({ insert: async () => {} })),
-    append: async () => {},
+    recordChange: async (run) => run(() => ({ insert: async (row) => savedQuotes.push(row) })),
+    append: async (_trx, _actor, _action, summary) => summaries.push(summary),
   };
   const controller = new ExchangeAdminController(exchange, audit);
   const base = { source_currency_id: " btc ", target_currency_id: "xrp" };
@@ -247,6 +329,8 @@ test("conversion quotes forward exactly one positive amount to the exchange", as
 
   await quote({ source_currency_amount: 0.125 });
   await quote({ target_currency_amount: 100 });
+  assert.equal(savedQuotes[0].audit_terms, "0.125 BTC → 100 XRP at quoted price 800, fee 0 XRP");
+  assert.equal(summaries[0], "Requested a conversion quote for 0.125 BTC → 100 XRP at quoted price 800, fee 0 XRP.");
   assert.deepEqual(calls.map(({ reference, ...variables }) => variables), [
     { source: "BTC", target: "XRP", sellAmount: 0.125 },
     { source: "BTC", target: "XRP", buyAmount: 100 },

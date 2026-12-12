@@ -15,7 +15,16 @@ export interface OperationRow {
   exchange_id: string | null;
   created_at: Date;
   connection_revision: number;
+  audit_subject: string | null;
 }
+
+const outcomeText: Record<string, string> = {
+  submitted: "was accepted by the exchange",
+  rejected: "was rejected by the exchange",
+  trader_authenticator_required: "requires the trader authenticator code",
+  pending: "is awaiting exchange confirmation",
+  unknown: "has an unknown exchange outcome",
+};
 
 /** Maps persisted operation state to an API-safe response. */
 export function operationResponse(row: OperationRow) {
@@ -30,7 +39,7 @@ export class SubmitOperationCommand {
     private readonly row: ConnectionRow, private readonly actor: Actor, private readonly id: string,
     private readonly action: Action, private readonly field: string, private readonly document: string,
     private readonly variables: Record<string, unknown>, private readonly identifier: string,
-    private readonly details: Record<string, unknown>, private readonly quote?: string) {}
+    private readonly subject: string, private readonly details: Record<string, unknown>, private readonly quote?: string) {}
 
   /** Persists intent before submitting once and records the confirmed or uncertain outcome. */
   async exec() {
@@ -51,6 +60,7 @@ export class SubmitOperationCommand {
       if (currentConnection?.revision !== this.row.revision) {
         throw new ConflictException("EXCHANGE_CONFIGURATION_CHANGED");
       }
+      let auditSubject = this.subject;
       if (this.quote) {
         const updated = await trx("exchange_quotes").where({
           id: this.quote, admin_id: this.actor.id, connection_revision: this.row.revision,
@@ -58,14 +68,19 @@ export class SubmitOperationCommand {
         if (!updated) {
           throw new ConflictException("CONVERSION_QUOTE_UNAVAILABLE");
         }
+        const quote = await trx<{ id: string; audit_terms: string | null }>("exchange_quotes")
+          .where({ id: this.quote }).first("audit_terms");
+        if (quote?.audit_terms) {
+          auditSubject = `${this.subject} (${quote.audit_terms})`;
+        }
       }
       await trx("exchange_operations").insert({
         id: this.id, admin_id: this.actor.id, action: AUDIT[this.action], status: SUBMISSION.pending,
-        connection_revision: this.row.revision, created_at: new Date(),
+        connection_revision: this.row.revision, created_at: new Date(), audit_subject: auditSubject,
       });
-      await this.audit.append(trx, this.actor, "exchange_submission", "Submitted exchange operation",
+      await this.audit.append(trx, this.actor, "exchange_submission", `Requested submission of ${auditSubject}.`,
         { operation_id: this.id, type: this.action, ...this.details });
-      return { existing: undefined };
+      return { existing: undefined, auditSubject };
     });
     if (started.existing) {
       return operationResponse(started.existing);
@@ -92,7 +107,8 @@ export class SubmitOperationCommand {
       await trx("exchange_operations").where({ id: this.id }).update({ status, exchange_id: exchangeId });
       const operation = await trx<OperationRow>("exchange_operations").where({ id: this.id }).first();
       const response = operationResponse(operation!);
-      await this.audit.append(trx, this.actor, this.action, `Exchange operation: ${response.status}`,
+      await this.audit.append(trx, this.actor, this.action,
+        `The ${started.auditSubject} ${outcomeText[response.status ?? "unknown"]}.`,
         { ...response, ...this.details });
       return response;
     });

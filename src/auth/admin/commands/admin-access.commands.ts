@@ -17,6 +17,11 @@ interface InviteRow {
   expires_at: Date;
 }
 
+/** Uses the operator-facing role name in readable audit descriptions. */
+function roleLabel(role: AdminRole): string {
+  return role.replaceAll("_", " ");
+}
+
 /** Serializes membership and bootstrap writes around the installation record. */
 async function lockInstallation(trx: Knex.Transaction): Promise<void> {
   await trx("installation").where({ id: 1 }).forUpdate().first("id");
@@ -51,7 +56,8 @@ export class CompleteSetupCommand {
       await trx("admin_invites").delete();
       await trx("admin_enrollments").delete();
       await this.audit.append(trx, { id, email: row.email, role: "super_admin", session_id: null, ip_address: this.ip },
-        "setup", "Completed initial installation", { exchange: verified.name });
+        "setup", `Created the first super admin ${row.email} and configured the ${verified.name} exchange.`,
+        { exchange: verified.name });
     });
   }
 }
@@ -78,7 +84,8 @@ export class CreateAdminInviteCommand {
         code_hash: digest(code), email: this.input.email, role: ROLE_CODES[this.input.role],
         inviter_id: this.actor.id, expires_at,
       });
-      await this.audit.append(trx, this.actor, "invite_created", "Created administrator invitation",
+      await this.audit.append(trx, this.actor, "invite_created",
+        `Invited ${this.input.email} to join as ${roleLabel(this.input.role)}.`,
         { invite_id: id, email: this.input.email, role: this.input.role });
       return { id, path: `/invite#${code}`, expires_at: expires_at.toISOString() };
     });
@@ -123,7 +130,8 @@ export class AcceptAdminInviteCommand {
       await trx("admin_invites").where({ id: invite.id }).delete();
       await trx("admin_enrollments").where({ purpose: ENROLLMENT.invite, binding: invite.code_hash }).delete();
       await this.audit.append(trx, { id, email: invite.email, role: adminRole(invite.role), session_id: null, ip_address: this.ip },
-        "invite_accepted", "Accepted administrator invitation", { invite_id: invite.id, role: adminRole(invite.role) });
+        "invite_accepted", `Accepted the invitation and created administrator ${invite.email} as ${roleLabel(adminRole(invite.role))}.`,
+        { invite_id: invite.id, role: adminRole(invite.role) });
     });
   }
 }
@@ -143,7 +151,9 @@ export class RevokeAdminInviteCommand {
       }
       await trx("admin_invites").where({ id: invite.id }).delete();
       await trx("admin_enrollments").where({ purpose: ENROLLMENT.invite, binding: invite.code_hash }).delete();
-      await this.audit.append(trx, this.actor, "invite_revoked", "Revoked administrator invitation", { invite_id: invite.id, email: invite.email });
+      await this.audit.append(trx, this.actor, "invite_revoked",
+        `Revoked the ${roleLabel(adminRole(invite.role))} invitation for ${invite.email}.`,
+        { invite_id: invite.id, email: invite.email, role: adminRole(invite.role) });
     });
   }
 }
@@ -181,7 +191,10 @@ export class UpdateAdminAccessCommand {
       });
       await trx("admin_sessions").where({ admin_id: row.id }).delete();
       const action = reset ? "mfa_reset" : "role" in this.change ? "role_changed" : "access_changed";
-      await this.audit.append(trx, this.actor, action, "Updated administrator access",
+      const summary = reset ? `Reset MFA for ${row.email} and ended their active sessions.` :
+        action === "role_changed" ? `Changed ${row.email}'s role from ${roleLabel(oldRole)} to ${roleLabel(role)}.` :
+        `${active ? "Reactivated" : "Deactivated"} administrator ${row.email} (${roleLabel(role)}).`;
+      await this.audit.append(trx, this.actor, action, summary,
         { id: row.id, email: row.email, before: { role: oldRole, active: !!row.active }, after: { role, active } });
     });
   }
