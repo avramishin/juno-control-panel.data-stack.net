@@ -1981,7 +1981,7 @@ function tickers(workspace, parent) {
       if (message.event === "tickers.status") {
         const state = message.data.state;
         status.dataset.state = state;
-        status.textContent = { live: "Live", connecting: "Connecting…", reconnecting: "Reconnecting · prices may be stale",
+        status.textContent = { live: "", connecting: "Connecting…", reconnecting: "Reconnecting · prices may be stale",
           empty: "No instruments available" }[state] ?? state;
       } else if (message.event === "tickers.error") {
         window.DashboardToast.error(message.data.message);
@@ -2153,7 +2153,8 @@ function invitations(parent) {
 /** Mounts the secure replacement form for the active exchange connection. */
 async function exchange(parent) {
   const current = await api("/admin/v1/exchange");
-  const form = node("form", "juno-form juno-form-columns juno-exchange-form");
+  const form = node("form", "juno-form juno-form-columns");
+  form.id = "exchange-connection-form";
   const name = field("name", "Exchange name", { value: current.name, maxLength: 100, className: "juno-wide-field" });
   const url = field("graphql_url", "GraphQL URL", { value: current.graphql_url, type: "url", maxLength: 1024, className: "juno-wide-field" });
   const key = field("api_key", "Trader API key", { type: "password", maxLength: 512 });
@@ -2161,8 +2162,15 @@ async function exchange(parent) {
   const status = node("p", "juno-status");
   status.setAttribute("role", "status");
   const submit = button("Verify and save connection", "save", "primary-button", "submit");
-  form.append(name.wrapper, url.wrapper, key.wrapper, secret.wrapper, submit, status);
+  submit.setAttribute("form", form.id);
+  const footer = node("div", "juno-actions juno-exchange-actions");
+  const actions = node("div", "juno-actions-primary");
+  actions.append(submit);
+  footer.append(actions);
+  form.append(name.wrapper, url.wrapper, key.wrapper, secret.wrapper, status);
   parent.append(form);
+  parent.after(footer);
+  /** Verifies the new credentials and clears the credential fields after acceptance. */
   onSubmit(form, status, submit, async (input) => {
     await api("/admin/v1/exchange", { method: "PUT", body: input });
     key.input.value = secret.input.value = "";

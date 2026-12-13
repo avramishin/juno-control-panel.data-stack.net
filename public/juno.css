@@ -288,7 +288,6 @@ body:not([data-auth-page]) .dashboard-toast-stack {
 }
 .icon-select-menu [role="option"] > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .juno-qr { display: block; max-width: 100%; height: auto; margin: 0 auto; }
-.juno-exchange-form { width: min(100%, 36rem); }
 .juno-toolbar { gap: 6px; align-items: end; flex-wrap: wrap; }
 @media (max-width: 460px) {
   .juno-form-columns, .juno-auth-enrollment { grid-template-columns: minmax(0, 1fr); }
@@ -306,10 +305,10 @@ body:not([data-auth-page]) .dashboard-toast-stack {
 .dashboard-workspace[data-dashboard-window="payments"] { --dashboard-window-width: 73rem; }
 .dashboard-workspace[data-dashboard-window="audit"] { --dashboard-window-width: 76rem; }
 .dashboard-workspace[data-dashboard-window="account-transactions"] { --dashboard-window-width: 76rem; }
-.dashboard-workspace[data-dashboard-window="invites"] { --dashboard-window-width: 38rem; }
+.dashboard-workspace[data-dashboard-window="invites"],
+.dashboard-workspace[data-dashboard-window="exchange"] { --dashboard-window-width: 38rem; }
 .dashboard-workspace[data-dashboard-window="tickers"],
-.dashboard-workspace[data-dashboard-window="balances"],
-.dashboard-workspace[data-dashboard-window="exchange"] { --dashboard-window-width: 44rem; }
+.dashboard-workspace[data-dashboard-window="balances"] { --dashboard-window-width: 44rem; }
 main.dashboard-workspace {
   width: min(var(--juno-window-width, var(--dashboard-window-width)), calc(100% - 32px));
 }
@@ -319,6 +318,21 @@ main.dashboard-workspace {
   width: min(100%, var(--juno-window-width, var(--dashboard-window-width)));
   height: min(var(--juno-window-height, min(42rem, var(--juno-centered-window-height))),
     calc(100dvh - var(--dashboard-menu-height, 68px) - var(--dashboard-taskbar-height) - 48px));
+}
+[data-dashboard-window="exchange"] > .dashboard-window {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: var(--juno-window-height, auto);
+  max-height: calc(100dvh - var(--dashboard-menu-height, 68px) - var(--dashboard-taskbar-height) - 48px);
+}
+[data-dashboard-window="exchange"] .dashboard-window-content {
+  display: block;
+  overflow: auto;
+  padding: 10px;
+}
+.juno-exchange-actions {
+  margin: 0;
+  border-end-start-radius: calc(var(--dashboard-window-radius) - 1px);
+  border-end-end-radius: calc(var(--dashboard-window-radius) - 1px);
 }
 .juno-window-resize {
   position: absolute;
@@ -530,9 +544,7 @@ main.dashboard-workspace {
 .juno-status { font-size: .8rem; margin-block: .25rem; }
 .juno-editor-body > .juno-status:empty { display: none; }
 .juno-editor-body > .juno-status:last-child:not(:empty) { border: 1px solid var(--border); padding: 6px; }
-.juno-window-menu { margin-block: .3rem; }
-.juno-hint { display: block; font-size: .76rem; margin-block: .25rem; }
-.juno-status[data-state=live] { color: #047857; }
+.juno-toolbar > .juno-status:empty { display: none; }
 .juno-status[data-state=reconnecting] { color: #92400e; }
 .juno-audit-filters { display: flex; flex-wrap: wrap; align-items: end; }
 .juno-payment-filters { display: flex; flex: 1 1 47rem; flex-wrap: wrap; align-items: end; }

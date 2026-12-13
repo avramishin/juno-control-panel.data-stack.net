@@ -89,10 +89,6 @@
     const opener = menu?.querySelector("summary") ?? link;
     if (menu) {
       menu.open = false;
-      const submenu = link.closest(".asset-nav-submenu");
-      if (submenu) {
-        submenu.open = false;
-      }
       opener.focus();
     }
     try {

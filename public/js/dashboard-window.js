@@ -12,13 +12,12 @@ let host;
 let frontmost;
 let layer = 0;
 let latest_open = 0;
-let next_namespace = 0;
 let next_window_id = 0;
 
 /** Opens or focuses the requested window without leaving the current dashboard. */
 export async function openDashboardWindow(link, opener) {
   const url = new URL(link.href);
-  const key = instanceKey(link.dataset.openWindow, url, link.hasAttribute("data-window-scoped"));
+  const key = link.dataset.openWindow;
   const activation = ++latest_open;
   if (!mounts.has(key)) {
     mounts.set(key, fetchWindow(link, url));
@@ -38,21 +37,11 @@ export async function openDashboardWindow(link, opener) {
 }
 
 /** Registers a floating window already present in the page markup. */
-export async function mountInlineDashboardWindow(workspace, lifecycle) {
+async function mountInlineDashboardWindow(workspace) {
   host ??= createHost();
   workspace.dataset.floating = "";
   host.append(workspace);
-  return mountWindow(workspace, new URL(location.href), lifecycle);
-}
-
-/** Keeps query-scoped views independent while reusing links with reordered parameters. */
-function instanceKey(key, url, scoped) {
-  if (!scoped) {
-    return key;
-  }
-  const params = new URLSearchParams(url.search);
-  params.sort();
-  return `${key}?${params}`;
+  return mountWindow(workspace);
 }
 
 /** Loads the window markup from its authenticated standalone page. */
@@ -65,9 +54,7 @@ async function fetchWindow(link, url) {
 
   const page = new DOMParser().parseFromString(await response.text(), "text/html");
   const source = page.querySelector("main[data-dashboard-window]");
-  const scoped = link.hasAttribute("data-window-scoped");
-  if (source?.dataset.dashboardWindow !== link.dataset.openWindow ||
-    source.hasAttribute("data-window-scoped") !== scoped) {
+  if (source?.dataset.dashboardWindow !== link.dataset.openWindow) {
     throw new Error("Dashboard window does not match the navigation link");
   }
 
@@ -75,40 +62,16 @@ async function fetchWindow(link, url) {
   workspace.className = source.className;
   workspace.dataset.dashboardWindow = source.dataset.dashboardWindow;
   workspace.dataset.windowModule = source.dataset.windowModule ?? "";
-  workspace.toggleAttribute("data-window-scoped", scoped);
   workspace.dataset.floating = "";
   workspace.hidden = true;
   workspace.append(...source.children);
-  if (scoped) {
-    namespaceWindowIds(workspace);
-  }
   host ??= createHost();
   host.append(workspace);
   try {
-    return await mountWindow(workspace, url);
+    return await mountWindow(workspace);
   } catch (error) {
     workspace.remove();
     throw error;
-  }
-}
-
-/** Gives concurrent instances distinct IDs while preserving their labels and form links. */
-function namespaceWindowIds(workspace) {
-  const prefix = `window-${++next_namespace}-`;
-  const ids = new Map();
-  for (const element of workspace.querySelectorAll("[id]")) {
-    ids.set(element.id, prefix + element.id);
-    element.id = prefix + element.id;
-  }
-  workspace.dataset.windowIdPrefix = prefix;
-  for (const attribute of ["for", "form", "aria-labelledby", "aria-describedby", "aria-controls"]) {
-    for (const element of workspace.querySelectorAll(`[${attribute}]`)) {
-      const references = element.getAttribute(attribute).split(/\s+/).map(
-        /** Replaces local references and keeps references to the surrounding dashboard. */
-        (id) => ids.get(id) ?? id,
-      );
-      element.setAttribute(attribute, references.join(" "));
-    }
   }
 }
 
@@ -121,10 +84,10 @@ function createHost() {
 }
 
 /** Connects the shared window lifecycle to the page's feature module. */
-async function mountWindow(workspace, url, { canClose, onClose } = {}) {
+async function mountWindow(workspace) {
   await window.AdminSession.ready;
   await window.layoutReady?.catch(() => undefined);
-  workspace.dataset.layoutKey = instanceKey(workspace.dataset.dashboardWindow, url, workspace.hasAttribute("data-window-scoped"));
+  workspace.dataset.layoutKey = workspace.dataset.dashboardWindow;
   const panel = workspace.querySelector(".dashboard-window");
   const title = panel?.querySelector("[data-window-title]");
   const closeControl = panel?.querySelector("[data-close-window]");
@@ -133,7 +96,7 @@ async function mountWindow(workspace, url, { canClose, onClose } = {}) {
   }
   if (workspace.dataset.windowModule) {
     const { mountWindowContent } = await import(workspace.dataset.windowModule);
-    await mountWindowContent(workspace, url);
+    await mountWindowContent(workspace);
   }
 
   const movement = attachWindowMovement(workspace);
@@ -141,10 +104,6 @@ async function mountWindow(workspace, url, { canClose, onClose } = {}) {
   attachWindowResize(workspace, movement);
   refreshBounds();
   saveInitialPosition();
-  for (const editor of workspace.querySelectorAll("dialog[data-window-editor]")) {
-    attachWindowMovement(workspace, editor);
-    editor.addEventListener("keydown", closeEditorOnEscape);
-  }
   const label = title.textContent.trim();
   panel.id ||= `juno-work-window-${++next_window_id}`;
   const controls = document.createElement("div");
@@ -172,7 +131,7 @@ async function mountWindow(workspace, url, { canClose, onClose } = {}) {
   task.append(text);
 
   let opener;
-  const instance = { show, close, raise, updateTask };
+  const instance = { show, raise, updateTask };
   workspace.addEventListener("pointerdown", raise);
   workspace.addEventListener("focusin", raise);
   workspace.addEventListener("keydown", closeOnEscape);
@@ -262,15 +221,10 @@ async function mountWindow(workspace, url, { canClose, onClose } = {}) {
   /** Closes the window and removes its taskbar entry. */
   function close(event) {
     event?.preventDefault();
-    if (canClose && !canClose()) {
-      return;
-    }
     const active = document.activeElement;
     const restore_focus = workspace.contains(active) || active === task || active === document.body;
     hide();
     task.remove();
-    workspace.dispatchEvent(new Event("dashboard-window-close"));
-    onClose?.();
     if (restore_focus) {
       (opener ?? document.querySelector(".topbar .brand"))?.focus({ preventScroll: true });
     }
@@ -284,21 +238,10 @@ async function mountWindow(workspace, url, { canClose, onClose } = {}) {
   }
 }
 
-/** Gives a focused editor the first opportunity to handle Escape. */
-function closeEditorOnEscape(event) {
-  if (event.key === "Escape" && !event.defaultPrevented) {
-    event.preventDefault();
-    event.stopPropagation();
-    event.currentTarget.requestClose();
-  }
-}
-
 const standalone = document.querySelector("main[data-dashboard-window]");
 if (standalone) {
-  const url = new URL(location.href);
-  const key = instanceKey(standalone.dataset.dashboardWindow, url, standalone.hasAttribute("data-window-scoped"));
   const mount = mountInlineDashboardWindow(standalone);
-  mounts.set(key, mount);
+  mounts.set(standalone.dataset.dashboardWindow, mount);
   void mount.catch(reportMountError);
 }
 

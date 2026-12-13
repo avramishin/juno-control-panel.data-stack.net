@@ -1,5 +1,4 @@
 import { ConflictException, ForbiddenException } from "@nestjs/common";
-import type { Knex } from "knex";
 import { AuditService, AUDIT } from "../../../audit/admin/audit.service";
 import type { Actor } from "../../../auth/admin/admin-session.service";
 import { adminRole, canAccess } from "../../../auth/admin/roles";
