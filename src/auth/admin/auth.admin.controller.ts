@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, NotFoundException, Post, Req, Res } from "@nestjs/common";
+import { Body, Controller, Get, Header, HttpCode, Inject, NotFoundException, Post, Req, Res } from "@nestjs/common";
 import { Type } from "class-transformer";
 import { IsDefined, ValidateNested } from "class-validator";
 import type { Knex } from "knex";
@@ -11,6 +11,7 @@ import type { AdminRequest } from "./admin-session.guard";
 import { Access } from "./roles";
 import { digest } from "./credentials";
 import { hasAdministrators, SETUP_ENROLLMENT_BINDING } from "./admin-setup-state";
+import { PublicIpService, type PublicIpAddresses } from "./public-ip.service";
 import { AcceptAdminInviteCommand, CompleteSetupCommand, EnrollInvitedAdminCommand, loadInvite } from "./commands/admin-access.commands";
 import { FinishEnrollmentDto, FinishInviteDto, InviteEmailDto, InviteEnrollmentDto, LoginDto, NewAdminDto, TotpDto } from "./dto/access.dto";
 
@@ -71,9 +72,19 @@ export class AuthAdminController {
 @Access("public")
 @Controller("admin/setup")
 export class SetupAdminController {
-  /** Reserves bootstrap routes for the uninitialized installation. */
+  /** Injects the dependencies for the initial setup wizard. */
   constructor(@Inject(DATABASE) private readonly database: Knex, private readonly audit: AuditService,
-    private readonly exchange: ExchangeService, private readonly sessions: AdminSessionService) {}
+    private readonly exchange: ExchangeService, private readonly sessions: AdminSessionService,
+    private readonly publicIp: PublicIpService) {}
+
+  /** Shows the public server addresses only before an administrator exists. */
+  @Get("public-ip") @Header("Cache-Control", "no-store")
+  async getPublicIp(): Promise<PublicIpAddresses> {
+    if (await hasAdministrators(this.database)) {
+      throw new NotFoundException();
+    }
+    return this.publicIp.resolve();
+  }
 
   /** Checks the trader key before the user proceeds to enrollment. */
   @Post("exchange") @HttpCode(204)

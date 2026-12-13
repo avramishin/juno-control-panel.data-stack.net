@@ -383,25 +383,37 @@ async function walletBalances(walletId, signal) {
   return items;
 }
 
-/** Submits a financial move once and checks its recorded state if the response is lost. */
-async function submitOperation(path, data, view, refresh) {
-  const id = crypto.randomUUID();
-  const statusPath = "/admin/v1/operations/" + id;
-  let result;
+/** Sends the operation and checks its recorded state if the submission response is lost. */
+async function requestOperation(path, data, id) {
   try {
-    result = await api(path, { method: "POST", body: { ...data, operation_id: id } });
+    const result = await api(path, { method: "POST", body: { ...data, operation_id: id } });
+    return { result };
   } catch (error) {
     if (error.code || (error.status && error.status < 500)) {
       throw error;
     }
-    result = await api(statusPath).catch(() => ({ status: "unknown", operation_id: id }));
+    /** Keeps the original error when the local operation status cannot be read. */
+    const result = await api("/admin/v1/operations/" + id).catch(() => ({ status: "unknown", operation_id: id }));
+    return { result, transportError: error };
   }
+}
+
+/** Turns a recorded rejection or authenticator challenge into a form error. */
+function requireOperationNotRejected(result) {
   if (result.status === "trader_authenticator_required" || result.status === "rejected") {
     const error = new Error(result.failure?.message ?? (result.status === "trader_authenticator_required"
       ? "TRADER_AUTHENTICATOR_REQUIRED" : "The exchange rejected the request. Review the inputs before trying again."));
     error.code = result.failure?.code;
     throw error;
   }
+}
+
+/** Presents the result of a transfer or conversion and allows a status check when needed. */
+async function submitOperation(path, data, view, refresh) {
+  const id = crypto.randomUUID();
+  const statusPath = "/admin/v1/operations/" + id;
+  const { result } = await requestOperation(path, data, id);
+  requireOperationNotRejected(result);
   if (result.failure) {
     window.DashboardToast.error(result.failure.message);
   }
@@ -529,6 +541,7 @@ async function withdrawal(parent, refresh) {
   available.append(node("span", "juno-withdrawal-balance-label", "Available balance"), balanceValue);
   available.hidden = true;
   let balanceRequest;
+  let unconfirmedWithdrawal;
   const address = field("crypto_address", "Destination address", { maxLength: 512, className: "juno-wide-field" });
   const tag = field("crypto_address_tag_value", "Network memo or tag", { required: false });
   const traderCode = field("trader_totp", "Trader account authenticator code",
@@ -627,7 +640,39 @@ async function withdrawal(parent, refresh) {
   view.dialog.addEventListener("close", () => balanceRequest?.abort(), { once: true });
   filterRoutes();
   enhance(kind, wallet, route);
-  /** Submits the filled withdrawal directly and leaves fields in place on rejection. */
+
+  /** Checks an earlier submission before sending a withdrawal with the same operation ID. */
+  async function submitWithdrawal(data) {
+    const id = unconfirmedWithdrawal?.id ?? crypto.randomUUID();
+    let result;
+    let transportError;
+    if (unconfirmedWithdrawal) {
+      try {
+        result = await api(`/admin/v1/operations/${id}/reconcile`, { method: "POST" });
+      } catch (error) {
+        if (error.status !== 404 || error.message !== "OPERATION_NOT_FOUND") {
+          throw error;
+        }
+      }
+    }
+    if (!result) {
+      ({ result, transportError } = await requestOperation("/admin/v1/withdrawals", data, id));
+    }
+    if (result.status === "submitted") {
+      unconfirmedWithdrawal = undefined;
+      return result;
+    }
+    if (result.status === "rejected" || result.status === "trader_authenticator_required") {
+      unconfirmedWithdrawal = undefined;
+      requireOperationNotRejected(result);
+    }
+    const error = result.failure?.message ? new Error(result.failure.message) :
+      transportError ?? unconfirmedWithdrawal?.error ?? new Error("The exchange did not confirm the withdrawal.");
+    unconfirmedWithdrawal = { id, error };
+    throw error;
+  }
+
+  /** Submits the withdrawal and clears the fields only after confirmed acceptance. */
   onSubmit(view.form, view.status, submit, async (values) => {
     const { kind, payment_route_id, wallet_id, amount, crypto_address, crypto_address_tag_value, trader_totp, ...bank } = values;
     const data = { kind, payment_route_id, wallet_id, amount: Number(amount), ...(trader_totp ? { trader_totp } : {}) };
@@ -641,13 +686,15 @@ async function withdrawal(parent, refresh) {
     showCode.disabled = true;
     let needsTraderCode = false;
     try {
-      const check = await submitOperation("/admin/v1/withdrawals", data, view, refresh);
+      const result = await submitWithdrawal(data);
       balanceRequest?.abort();
       view.form.replaceChildren();
       submit.remove();
       showCode.remove();
+      view.status.textContent = `Accepted by exchange · ${result.exchange_id}`;
+      refresh();
       if (view.dialog.open) {
-        (check ?? view.close).focus({ preventScroll: true });
+        view.close.focus({ preventScroll: true });
       }
     } catch (error) {
       view.status.textContent = "";
@@ -1011,26 +1058,56 @@ async function payments(parent, trade) {
   }
 }
 
-/** Mounts current balances with MAIN selected and live wallet switching. */
+/** Mounts wallet balances and filters the selected wallet's full result locally. */
 async function balances(parent, trade) {
   const bar = toolbar(parent);
   const wallet = field("wallet_id", "Wallet", { choices: await walletChoices() });
   wallet.input.value = "MAIN";
+  const currency = field("currency_id", "Currency", { type: "search", required: false, maxLength: 32 });
+  currency.input.placeholder = "e.g. BTC";
+  const zeroFilter = node("label", "juno-balance-zero-filter");
+  const showZero = node("input");
+  showZero.type = "checkbox";
+  showZero.checked = true;
+  showZero.setAttribute("role", "switch");
+  zeroFilter.append(showZero, node("span", "", "Show zero balances"));
   const refresh = toolbarButton("Refresh", "reload");
-  bar.append(wallet.wrapper, refresh);
+  bar.append(wallet.wrapper, currency.wrapper, zeroFilter, refresh);
   enhance(wallet);
   const render = table(parent, columns.balances);
   let current;
+  let items;
+
+  /** Hides only rows with explicitly zero amounts in all three balance columns. */
+  function isZeroBalance({ free_balance, exposed_balance, total_balance }) {
+    /** Accepts numeric zero and its decimal string forms from the exchange. */
+    return [free_balance, exposed_balance, total_balance].every((amount) =>
+      amount === 0 || (typeof amount === "string" && amount.trim() !== "" && Number(amount) === 0));
+  }
+
+  /** Applies a case-insensitive currency search and the zero-balance switch together. */
+  function renderFiltered() {
+    if (!items) {
+      return;
+    }
+    const query = currency.input.value.trim().toUpperCase();
+    /** Keeps balances that match the search and the selected visibility. */
+    const filtered = items.filter((item) =>
+      (!query || item.currency_id?.toUpperCase().includes(query)) && (showZero.checked || !isZeroBalance(item)));
+    render(filtered, "No matching balances");
+  }
 
   /** Refreshes only the last selected wallet. */
   async function load() {
     current?.abort();
     const request = new AbortController();
     current = request;
+    items = undefined;
     try {
-      const items = await walletBalances(wallet.input.value, request.signal);
+      const result = await walletBalances(wallet.input.value, request.signal);
       if (current === request) {
-        render(items);
+        items = result;
+        renderFiltered();
       }
     } catch (error) {
       if (!request.signal.aborted) {
@@ -1039,6 +1116,8 @@ async function balances(parent, trade) {
       }
     }
   }
+  debounce(currency.input, renderFiltered);
+  debounce(showZero, renderFiltered);
   wallet.input.addEventListener("change", load);
   refresh.addEventListener("click", load);
   if (trade) {

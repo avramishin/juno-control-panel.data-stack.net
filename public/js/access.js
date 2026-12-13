@@ -10,6 +10,24 @@
   let exchange;
   let enrollment;
 
+  /** Displays the server addresses beside the trader credentials during bootstrap. */
+  async function loadSetupPublicIp() {
+    const status = document.querySelector("[data-setup-public-ip]");
+    try {
+      const response = await fetch("/admin/setup/public-ip", { cache: "no-store" });
+      if (response.ok) {
+        const { ipv4, ipv6 } = await response.json();
+        if (ipv4 || ipv6) {
+          status.textContent = `IPv4: ${ipv4 ?? "Unavailable"}\nIPv6: ${ipv6 ?? "Unavailable"}`;
+          return;
+        }
+      }
+    } catch {
+      // Keep the manual setup path available even when the lookup fails.
+    }
+    status.textContent = "Public IP addresses unavailable. Ask your deployment administrator for Juno's outbound IP.";
+  }
+
   /** Renders six cells over the native OTP input and submits complete codes automatically. */
   function enhanceOtp(form, input) {
     const length = input.maxLength;
@@ -224,6 +242,9 @@
     }
   }
 
+  if (page === "setup") {
+    void loadSetupPublicIp();
+  }
   if (page === "invite") {
     history.replaceState(null, "", "/invite");
     if (!/^[A-Za-z0-9_-]{43}$/.test(invite)) {
