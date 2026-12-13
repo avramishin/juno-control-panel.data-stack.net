@@ -8,7 +8,7 @@ import { AdminSessionService } from "../../auth/admin/admin-session.service";
 import type { AdminRequest } from "../../auth/admin/admin-session.guard";
 
 const windows = {
-  payments: "read", balances: "read", conversions: "read", "closed-orders": "read", tickers: "read",
+  payments: "read", balances: "read", "account-transactions": "read", conversions: "read", "closed-orders": "read", tickers: "read",
   administrators: "manage", invites: "manage", exchange: "manage", audit: "read",
 } as const;
 interface PageResponse {

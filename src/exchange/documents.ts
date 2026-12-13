@@ -14,8 +14,12 @@ export const LISTS = {
       instrument_id price fee_currency_id fee_currency_amount message error_message
     }
   }`,
-  closed_orders: `query ClosedOrders($pager: PagerInput) {
-    closed_orders(pager: $pager) { order_id instrument_id side type quantity price status wallet_id created_at_iso }
+  closed_orders: `query ClosedOrders($pager: PagerInput, $dateRange: DateRangeInput) {
+    closed_orders(pager: $pager, dateRange: $dateRange) {
+      order_id client_order_id instrument_id wallet_id side type time_in_force status
+      quantity quantity_mode executed_quantity remaining_quantity price stop_price
+      created_at_iso updated_at_iso expires_at_iso message
+    }
   }`,
 } as const;
 
@@ -24,6 +28,12 @@ export const WALLETS = `query Wallets($pager: PagerInput) {
 }`;
 export const BALANCES = `query Balances($wallet: String!) {
   accounts_balances(wallet_id: $wallet) { currency_id free_balance exposed_balance total_balance }
+}`;
+export const ACCOUNT_TRANSACTIONS = `query AccountTransactions($pager: PagerInput!, $search: String, $currency_id: String,
+  $wallet_id: String, $dateRange: DateRangeInput) {
+  account_transactions(pager: $pager, search: $search, currency_id: $currency_id, wallet_id: $wallet_id, dateRange: $dateRange) {
+    account_transaction_id created_at_iso wallet_id currency_id transaction_class type amount post_balance comment
+  }
 }`;
 export const INSTRUMENTS = `query Instruments($page: Int, $limit: Int!) {
   instruments(page: $page, limit: $limit) { instrument_id name }

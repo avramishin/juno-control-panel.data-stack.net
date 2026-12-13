@@ -62,9 +62,71 @@ test("password digests are salted and invitation tokens are URL safe", async () 
   assert.match(digest(value), /^[a-f0-9]{64}$/);
 });
 
+/** Exercises copying an active invitation without rotating it or auditing a read. */
+test("new invitations can be copied by managers using their original encrypted code", async () => {
+  const { CreateAdminInviteCommand, GetAdminInviteLinkCommand } = require("../dist/auth/admin/commands/admin-access.commands");
+  const key = Buffer.alloc(32, 7);
+  const actor = { id: 1, role: "super_admin" };
+  const input = { email: "operator@example.com", role: "viewer" };
+  let stored;
+  const events = [];
+  /** Simulates the audited creation queries and the active invite lookup. */
+  function database(table) {
+    let criteria;
+    let operator;
+    let timestamp;
+    return {
+      /** Captures the selected row identity. */
+      where(values) { criteria = values; return this; },
+      /** Captures the invitation expiration condition. */
+      andWhere(column, comparison, value) { assert.equal(column, "expires_at"); operator = comparison; timestamp = value; return this; },
+      /** Supports locking the installation row during creation. */
+      forUpdate() { return this; },
+      /** Returns only the active invite or the administrator authorizing creation. */
+      async first() {
+        if (table === "administrators") { return criteria.id === actor.id ? actor : undefined; }
+        if (table === "admin_invites" && criteria.id === stored?.id && operator === ">" && stored.expires_at > timestamp) {
+          return stored;
+        }
+      },
+      /** Leaves the fixture empty before creation. */
+      async delete() {},
+      /** Captures the inserted record for the subsequent copy. */
+      async insert(row) { stored = { ...row, id: 9 }; return [stored.id]; },
+    };
+  }
+  const audit = {
+    /** Runs the command against the fixture transaction. */
+    recordChange: (run) => run(database),
+    /** Captures the persistent audit entry. */
+    append: async (...args) => { events.push(args.slice(2)); },
+  };
+  const created = await new CreateAdminInviteCommand(audit, key, actor, input).exec();
+  const code = created.path.split("#")[1];
+  assert.equal(stored.code_hash, digest(code));
+  assert.notEqual(stored.code_encrypted, code);
+  assert.deepEqual(await new GetAdminInviteLinkCommand(database, key, actor, stored.id).exec(), created);
+  assert.deepEqual(events, [["invite_created", "Invited operator@example.com to join as viewer.",
+    { invite_id: stored.id, email: input.email, role: input.role }]]);
+  await assert.rejects(new GetAdminInviteLinkCommand(database, key, { role: "viewer" }, stored.id).exec(), { status: 403 });
+  stored.expires_at = new Date(0);
+  await assert.rejects(new GetAdminInviteLinkCommand(database, key, actor, stored.id).exec(), { status: 404 });
+});
+
 test("TOTP accepts the RFC test vector and refuses a consumed time step", () => {
   const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
   assert.equal(verifyTotp(seed, "287082", -1, 59_000), 1);
   assert.equal(verifyTotp(seed, "287082", 1, 59_000), undefined);
-  assert.equal(verifyTotp(seed, "287082", -1, 130_000), undefined);
+  assert.equal(verifyTotp(seed, "287082", -1, 150_000), undefined);
+});
+
+test("TOTP accepts two steps of clock skew in either direction and rejects a third", () => {
+  const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+  const time = 1_234_567_890_000;
+  const step = Math.floor(time / 30_000);
+  for (const direction of [-1, 1]) {
+    assert.equal(verifyTotp(seed, "005924", -1, time + direction * 60_000), step);
+    assert.equal(verifyTotp(seed, "005924", step, time + direction * 60_000), undefined);
+    assert.equal(verifyTotp(seed, "005924", -1, time + direction * 90_000), undefined);
+  }
 });

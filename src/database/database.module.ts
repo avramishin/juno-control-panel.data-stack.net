@@ -12,10 +12,11 @@ import { initializeDatabaseMigration } from "./migrations/001-initialize-databas
 
 import { removeInstallationCompletionMarker } from "./migrations/002-remove-installation-completion-marker";
 import { auditChangeContext } from "./migrations/003-audit-change-context";
+import { copyableInvitationLinks } from "./migrations/004-copyable-invitation-links";
 
 export const DATABASE = "database";
 
-const MIGRATIONS = [initializeDatabaseMigration, removeInstallationCompletionMarker, auditChangeContext] as const;
+const MIGRATIONS = [initializeDatabaseMigration, removeInstallationCompletionMarker, auditChangeContext, copyableInvitationLinks] as const;
 const logger = new Logger("DatabaseModule");
 
 @Global()

@@ -53,7 +53,17 @@
       to.value = formatLocalDate(end);
     }
 
-    return { setBounds, writeQuery };
+    /** Sets default bounds using calendar days relative to the operator's local time. */
+    function setRelativeDays(from_days, to_days) {
+      const now = new Date();
+      const start = new Date(now);
+      const end = new Date(now);
+      start.setDate(start.getDate() + from_days);
+      end.setDate(end.getDate() + to_days);
+      setBounds(start, end);
+    }
+
+    return { setBounds, setRelativeDays, writeQuery };
   }
 
   /** Parses a local bound, distinguishing an empty field from an invalid value. */

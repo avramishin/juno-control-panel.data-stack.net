@@ -8,8 +8,11 @@ import { AuditService } from "../../audit/admin/audit.service";
 import { ExchangeService } from "../exchange.service";
 import { BALANCES, CONVERSION, CRYPTO_WITHDRAWAL, FIAT_WITHDRAWAL, LISTS, QUOTE, ROUTES, TRANSFER, WALLETS } from "../documents";
 import { BalanceDto, ConversionDto, ConversionQuoteDto, DateRangeListDto, ExchangeDto, ListDto, PaymentListDto, TransferDto, WithdrawalDto } from "./dto/exchange.dto";
+import { AccountTransactionListDto } from "./dto/account-transaction-list.dto";
+import { ListAccountTransactionsCommand, type AccountTransactionsPage } from "./commands/list-account-transactions.command";
 import { ReconcileOperationCommand } from "./commands/reconcile-operation.command";
 import { operationResponse, SubmitOperationCommand, type OperationRow } from "./commands/submit-operation.command";
+import { exchangeDateRange } from "./exchange-date-range";
 
 interface Route {
   payment_route_id: string;
@@ -39,14 +42,6 @@ function quoteTerms(quote: Quote): string {
   const fee = quote.fee_currency_amount == null || !quote.fee_currency_id ? "" :
     `, fee ${quote.fee_currency_amount} ${quote.fee_currency_id}`;
   return `${amounts} at quoted price ${quote.price}${fee}`;
-}
-
-/** Validates the ordered UTC bounds and leaves the exchange default in effect when both are empty. */
-function exchangeDateRange({ from, to }: DateRangeListDto) {
-  if (from && to && Date.parse(from) > Date.parse(to)) {
-    throw new BadRequestException("From must be earlier than or equal to To.");
-  }
-  return from || to ? { time_from: from, time_to: to } : undefined;
 }
 
 @Access("read")
@@ -90,10 +85,10 @@ export class ExchangeAdminController {
     });
   }
 
-  /** Reads a page of closed orders. */
+  /** Reads a page of closed orders for the requested creation date range. */
   @Get("closed-orders")
-  closedOrders(@Query() input: ListDto) {
-    return this.list("closed_orders", input);
+  closedOrders(@Query() input: DateRangeListDto) {
+    return this.list("closed_orders", input, { dateRange: exchangeDateRange(input) });
   }
 
   /** Returns the available trader wallets, including MAIN. */
@@ -117,6 +112,12 @@ export class ExchangeAdminController {
   async balances(@Query() input: BalanceDto) {
     const row = await this.exchange.connection();
     return { items: await this.exchange.request(row, "accounts_balances", BALANCES, { wallet: input.wallet_id }) };
+  }
+
+  /** Reads the configured trader's account transaction history. */
+  @Get("account-transactions")
+  accountTransactions(@Query() input: AccountTransactionListDto): Promise<AccountTransactionsPage> {
+    return new ListAccountTransactionsCommand(this.exchange, input).exec();
   }
 
   /** Returns active routes for both withdrawal types. */

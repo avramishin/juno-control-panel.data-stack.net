@@ -287,11 +287,13 @@ body:not([data-auth-page]) .dashboard-toast-stack {
   padding: 0;
   justify-content: center;
 }
-.dashboard-workspace[data-dashboard-window="closed-orders"],
 .dashboard-workspace[data-dashboard-window="conversions"] { --dashboard-window-width: 83rem; }
+.dashboard-workspace[data-dashboard-window="closed-orders"] { --dashboard-window-width: 63rem; }
 .dashboard-workspace[data-dashboard-window="payments"] { --dashboard-window-width: 73rem; }
 .dashboard-workspace[data-dashboard-window="audit"] { --dashboard-window-width: 76rem; }
-.dashboard-workspace[data-dashboard-window="tickers"] { --dashboard-window-width: 62rem; }
+.dashboard-workspace[data-dashboard-window="account-transactions"] { --dashboard-window-width: 76rem; }
+.dashboard-workspace[data-dashboard-window="invites"] { --dashboard-window-width: 38rem; }
+.dashboard-workspace[data-dashboard-window="tickers"],
 .dashboard-workspace[data-dashboard-window="balances"],
 .dashboard-workspace[data-dashboard-window="exchange"] { --dashboard-window-width: 44rem; }
 main.dashboard-workspace {
@@ -345,7 +347,26 @@ main.dashboard-workspace {
   width: max-content;
   min-width: 100%;
 }
+.juno-ledger:has(> .juno-table-empty:not([hidden])) {
+  display: flex;
+  flex-direction: column;
+}
+.juno-table-empty {
+  display: grid;
+  flex: 1 0 auto;
+  place-items: center;
+  margin: 0;
+  padding: 12px;
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 600;
+  text-align: center;
+}
 .juno-ledger :is(th, td) { white-space: nowrap; overflow-wrap: normal; }
+.juno-ledger tbody tr:has(.juno-ticker-rise) { background: #e8f4ef; }
+.juno-ledger tbody tr:has(.juno-ticker-fall) { background: #faeeee; }
+.juno-ticker-rise { color: #1b6542; font-weight: 700; }
+.juno-ticker-fall { color: #8d292b; font-weight: 700; }
 .juno-ledger .juno-cell-label {
   display: block;
   max-width: 38ch;
@@ -368,6 +389,19 @@ main.dashboard-workspace {
   text-overflow: clip;
 }
 .juno-audit-change { display: block; line-height: 1.4; }
+[data-dashboard-window="account-transactions"] .juno-ledger .asset-table:not([data-column-widths]) {
+  width: 100%;
+}
+[data-dashboard-window="account-transactions"] .juno-ledger .asset-table:not([data-column-widths]) th:not([data-column="comment"]) {
+  width: 1%;
+}
+[data-dashboard-window="account-transactions"] .juno-ledger td[data-column="comment"] .juno-cell-label {
+  max-width: none;
+  white-space: pre-wrap;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
 .dashboard-workspace .juno-ledger .asset-table[data-column-widths] {
   min-width: 0;
   table-layout: fixed;
@@ -390,9 +424,6 @@ main.dashboard-workspace {
   user-select: none;
 }
 .juno-column-resize:is(:hover, [data-resizing]) { border-inline-end: 2px solid var(--muted); }
-.dashboard-workspace[data-dashboard-window="closed-orders"] .juno-ledger th[data-column="type"] { min-width: 15ch; }
-.dashboard-workspace[data-dashboard-window="closed-orders"] .juno-ledger th[data-column="status"] { min-width: 14ch; }
-.dashboard-workspace[data-dashboard-window="closed-orders"] .juno-ledger th[data-column="price"] { min-width: 15ch; }
 .juno-toolbar .juno-search { flex: 1 1 12rem; }
 .juno-toolbar label.juno-balance-zero-filter {
   display: flex;
@@ -491,10 +522,17 @@ main.dashboard-workspace {
 .juno-payment-filters .juno-payment-wallet-filter { flex: 0 1 10rem; }
 .juno-payment-filters .juno-payment-date-filter { flex: 0 1 10.5rem; }
 .juno-payment-filters input[aria-invalid="true"] { border-color: var(--danger); }
+.juno-transaction-filters { display: flex; flex: 1 1 43rem; }
+.juno-transaction-filters .juno-transaction-currency { flex: 0 1 6rem; }
+.juno-transaction-filters .juno-transaction-wallet { flex: 0 1 10rem; }
+.juno-transaction-filters .juno-transaction-date { flex: 0 1 10.5rem; }
+.juno-transaction-filters input[aria-invalid="true"] { border-color: var(--danger); }
 .juno-conversion-filters { display: flex; flex: 1 1 38rem; flex-wrap: wrap; align-items: end; }
 .juno-conversion-filters .juno-conversion-date { flex: 0 1 10.5rem; }
 .juno-conversion-range-notice { flex-basis: 100%; margin: 0; color: var(--muted); }
 .juno-conversion-range-error { color: var(--danger); }
+.juno-closed-order-filters { display: flex; flex: 1 1 auto; }
+.juno-closed-order-filters input[aria-invalid="true"],
 .juno-conversion-filters input[aria-invalid="true"] { border-color: var(--danger); }
 .dashboard-workspace > .juno-conversion-editor { --dashboard-dialog-width: 24rem; }
 .dashboard-workspace > .juno-conversion-reviewing { --dashboard-dialog-width: 28rem; }
@@ -581,8 +619,28 @@ main.dashboard-workspace {
   background: #fff0cf; color: #704600;
 }
 .juno-history-badge[data-status="rejected"] { background: #fae3e3; color: #8d292b; }
+.juno-order-status[data-status="pending"] { background: #e0edff; color: #245289; }
+.juno-order-status[data-status="cancelled"] { background: #ede6fa; color: #5c397d; }
+.juno-order-status[data-status="expired"] { background: #fff0cf; color: #704600; }
 .juno-payment-type[data-type="deposit"] { background: #e0edff; color: #245289; }
 .juno-payment-type[data-type="withdrawal"] { background: #ede6fa; color: #5c397d; }
+.juno-history-badge[data-direction="credit"] { background: #dbf3e7; color: #1b6542; }
+.juno-history-badge[data-direction="debit"] { background: #fae3e3; color: #8d292b; }
+.juno-history-badge[data-transaction-class="trade"] { background: #e0edff; color: #245289; }
+.juno-history-badge[data-transaction-class="conversion"] { background: #ede6fa; color: #5c397d; }
+.juno-history-badge:is([data-transaction-class="payment"], [data-transaction-class="vault_payment"]) {
+  background: #dceff0; color: #245b61;
+}
+.juno-history-badge:is([data-transaction-class="fee"], [data-transaction-class="fee_rebalance"]) {
+  background: #fff0cf; color: #704600;
+}
+.juno-history-badge:is([data-transaction-class="wallet_transfer"], [data-transaction-class="u2u_transfer"]) {
+  background: #e5e9fb; color: #3c4881;
+}
+.juno-history-badge:is([data-transaction-class="reward"], [data-transaction-class="referral_reward"]) {
+  background: #dbf3e7; color: #1b6542;
+}
+.juno-account-transaction-comment { white-space: pre-wrap; overflow-wrap: anywhere; }
 .juno-payment-badges { display: flex; gap: 6px; flex-wrap: wrap; }
 .dashboard-workspace > .juno-conversion-details { --dashboard-dialog-width: 39rem; }
 .juno-conversion-summary {

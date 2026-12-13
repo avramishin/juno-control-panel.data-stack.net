@@ -13,13 +13,15 @@ let nextEditorFormId = 0;
 const columns = {
   balances: [["currency_id", "Currency"], ["free_balance", "Available", "number"],
     ["exposed_balance", "Exposed", "number"], ["total_balance", "Total", "number"]],
-  conversions: [["created_at_iso", "Time (UTC)"], ["source_currency_id", "From"],
+  conversions: [["created_at_iso", "Time (UTC)"], ["wallet_id", "Wallet", "stretch"], ["source_currency_id", "From"],
     ["source_currency_amount", "Amount sent", "number"], ["target_currency_id", "To"], ["target_currency_amount", "Amount received", "number"],
-    ["wallet_id", "Wallet", "stretch"], ["status", "Status", "", conversionStatus]],
-  orders: [["created_at_iso", "Time (UTC)"], ["order_id", "Order", "stretch"], ["instrument_id", "Instrument"], ["side", "Side"],
-    ["type", "Type"], ["quantity", "Quantity", "number"], ["price", "Price", "number"], ["wallet_id", "Wallet"], ["status", "Status"]],
-  tickers: [["instrument_id", "Instrument"], ["name", "Name", "label"], ["ask", "Ask", "number"], ["bid", "Bid", "number"],
-    ["price_24h_change", "24h change", "number"], ["ts", "Updated (UTC)"]],
+    ["status", "Status", "", conversionStatus]],
+  orders: [["created_at_iso", "Time (UTC)"], ["wallet_id", "Wallet"], ["instrument_id", "Instrument", "label"],
+    ["side", "Side", "", orderLabel], ["type", "Type", "", orderLabel], ["time_in_force", "TIF", "", orderLabel],
+    ["quantity", "Quantity", "number"], ["quantity_mode", "Quantity mode", "", orderLabel],
+    ["price", "Price", "number"], ["status", "Status", "", orderStatusBadge]],
+  tickers: [["name", "Symbol", "label"], ["ask", "Ask", "number"], ["bid", "Bid", "number"], ["spread", "Spread", "number"],
+    ["price_24h_change", "24h change", "number", tickerChange], ["ts", "Updated (UTC)"]],
   admins: [["email", "Email", "label"], ["role", "Role"], ["active", "Status"], ["created_at", "Created (UTC)"]],
   invites: [["email", "Email", "label"], ["role", "Role"], ["expires_at", "Expires (UTC)"]],
   audit: [["occurred_at", "Time (UTC)"], ["admin_email", "Administrator", "label"], ["ip_address", "IP address"],
@@ -126,7 +128,10 @@ function table(parent, definitions, rowAction) {
     row.append(heading);
   }
   const body = table.createTBody();
-  scroll.append(table);
+  const emptyState = node("p", "juno-table-empty");
+  emptyState.setAttribute("role", "status");
+  emptyState.hidden = true;
+  scroll.append(table, emptyState);
   parent.append(scroll);
   attachColumnResize(parent.closest(".dashboard-workspace"), table);
 
@@ -154,14 +159,9 @@ function table(parent, definitions, rowAction) {
       }
       fragment.append(row);
     }
-    if (items.length === 0) {
-      const emptyRow = node("tr");
-      const cell = node("td", "", empty);
-      cell.colSpan = definitions.length + Number(!!rowAction);
-      emptyRow.append(cell);
-      fragment.append(emptyRow);
-    }
     body.replaceChildren(fragment);
+    emptyState.hidden = items.length > 0;
+    emptyState.textContent = items.length === 0 ? empty : "";
   };
 }
 
@@ -177,14 +177,40 @@ function display(value, key) {
     const utc = new Date(String(value).replace(" ", "T") + (/^\d{4}-\d{2}-\d{2}[ T][0-9:.]+$/.test(value) ? "Z" : ""));
     return Number.isNaN(utc.getTime()) ? String(value) : window.DashboardDateRange.formatUtcDate(utc);
   }
-  if (key === "price_24h_change") {
-    return `${value}%`;
-  }
   return String(value);
 }
 
+/** Formats ticker changes with a visible sign and a row color for gains and losses. */
+function tickerChange(value) {
+  if (value === null || value === undefined) {
+    return "—";
+  }
+  if (value > 0) {
+    return node("span", "juno-ticker-rise", `+${value}%`);
+  }
+  if (value < 0) {
+    return node("span", "juno-ticker-fall", `${value}%`);
+  }
+  return `${value}%`;
+}
+
+/** Computes the displayed spread at the decimal precision of the quoted prices. */
+function tickerSpread(ask, bid) {
+  if (!Number.isFinite(ask) || !Number.isFinite(bid)) {
+    return null;
+  }
+  /** Accounts for quotes represented in scientific notation. */
+  function decimalPlaces(price) {
+    const [digits, exponent = "0"] = String(price).split("e");
+    return Math.max(0, (digits.split(".")[1]?.length ?? 0) - Number(exponent));
+  }
+  const difference = ask - bid;
+  const precision = Math.max(decimalPlaces(ask), decimalPlaces(bid));
+  return precision <= 100 ? Number(difference.toFixed(precision)) : difference;
+}
+
 /** Loads a collection with one-based pagination and aborts superseded reads. */
-function paged(parent, bar, endpoint, definitions, filters = () => ({}), rowAction, { onEmpty, emptyMessage } = {}) {
+function paged(parent, bar, endpoint, definitions, filters = () => ({}), rowAction, { emptyMessage } = {}) {
   const render = table(parent, definitions, rowAction);
   const footer = node("div", "juno-pager");
   const label = node("span", "juno-status");
@@ -205,17 +231,9 @@ function paged(parent, bar, endpoint, definitions, filters = () => ({}), rowActi
     controller = request;
     previous.disabled = next.disabled = true;
     try {
-      /** Reads this page with the supplied filters and shared cancellation signal. */
-      function fetchPage(values) {
-        const entries = Object.entries(values).filter(([, value]) => value);
-        const query = new URLSearchParams([...entries, ["page", page], ["limit", pageSize]]);
-        return api(`/admin/v1/${endpoint}?${query}`, { signal: request.signal });
-      }
-
-      let result = await fetchPage(filters());
-      if (controller === request && page === 1 && !result.items.length && onEmpty) {
-        result = await onEmpty(fetchPage, request.signal) ?? result;
-      }
+      const entries = Object.entries(filters()).filter(([, value]) => value);
+      const query = new URLSearchParams([...entries, ["page", page], ["limit", pageSize]]);
+      const result = await api(`/admin/v1/${endpoint}?${query}`, { signal: request.signal });
       if (controller !== request) {
         return;
       }
@@ -351,6 +369,7 @@ function friendly(message) {
   const labels = {
     LAST_ACTIVE_SUPER_ADMIN: "At least one active super administrator is required.",
     ACTIVE_INVITE_ALREADY_EXISTS: "An active invitation already exists for this email.",
+    INVITE_UNAVAILABLE: "This invitation is no longer available.",
     ADMIN_EMAIL_ALREADY_EXISTS: "This email already belongs to an administrator.",
     SAME_TRADER_ACCOUNT_REQUIRED: "Use a key belonging to the configured trader account.",
     TRADER_AUTHENTICATOR_REQUIRED: "Enter the current code from the trader account’s authenticator.",
@@ -1020,7 +1039,10 @@ async function payments(parent, trade) {
   from.input.setAttribute("aria-describedby", rangeError.id);
   to.input.setAttribute("aria-describedby", rangeError.id);
   bar.append(rangeError);
-  let filters = {};
+  range.setRelativeDays(-7, 1);
+  const initialQuery = new URLSearchParams();
+  range.writeQuery(initialQuery);
+  let filters = Object.fromEntries(initialQuery);
   const page = paged(parent, bar, "payments", definitions, () => filters, (item) =>
     detailsAction("View payment details", () => paymentDetails(parent, item, walletName(item.wallet_id))));
   if (trade) {
@@ -1030,8 +1052,10 @@ async function payments(parent, trade) {
     event.preventDefault();
     update(true);
   });
+  /** Clears other filters and restores the default date range. */
   reset.addEventListener("click", () => {
     form.reset();
+    range.setRelativeDays(-7, 1);
     update();
   });
   debounce(form, update);
@@ -1137,26 +1161,21 @@ function conversions(parent, trade) {
   const reset = button("Reset", "remove");
   form.append(search.wrapper, from.wrapper, to.wrapper, reset);
   bar.append(form);
-  const notice = node("p", "juno-status juno-conversion-range-notice");
-  notice.setAttribute("role", "status");
-  notice.hidden = true;
   const rangeError = node("p", "juno-status juno-conversion-range-notice juno-conversion-range-error");
   rangeError.id = "conversions-date-range-error";
   rangeError.setAttribute("role", "status");
   rangeError.hidden = true;
   from.input.setAttribute("aria-describedby", rangeError.id);
   to.input.setAttribute("aria-describedby", rangeError.id);
-  bar.append(notice, rangeError);
+  bar.append(rangeError);
   const range = window.DashboardDateRange.attach(form);
-  setDefaultRange();
+  range.setRelativeDays(-7, 1);
   const initialQuery = new URLSearchParams({ search: "" });
   range.writeQuery(initialQuery);
   let filters = Object.fromEntries(initialQuery);
-  let initialFiltersUntouched = true;
-  let triedOlderHistory = false;
   const page = paged(parent, bar, "conversions", columns.conversions, () => filters, (item) =>
     detailsAction("View conversion details", () => conversionDetails(parent, item)),
-  { onEmpty: showOlderHistory, emptyMessage: "No conversions in this date range" });
+  { emptyMessage: "No conversions in this date range" });
   if (trade) {
     createAction(bar, "Create conversion", () => conversion(parent, page.load));
   }
@@ -1164,49 +1183,16 @@ function conversions(parent, trade) {
     event.preventDefault();
     update(true);
   });
+  /** Clears search and restores the default date range. */
   reset.addEventListener("click", () => {
     search.input.value = "";
-    setDefaultRange();
+    range.setRelativeDays(-7, 1);
     update(true);
   });
-  form.addEventListener("input", () => { initialFiltersUntouched = false; });
   debounce(form, update);
-
-  /** Initializes the range with calendar days relative to the operator's local time. */
-  function setDefaultRange() {
-    const now = new Date();
-    const start = new Date(now);
-    const end = new Date(now);
-    start.setDate(start.getDate() - 30);
-    end.setDate(end.getDate() + 1);
-    range.setBounds(start, end);
-  }
-
-  /** Tries older history once when the untouched default range has no conversions. */
-  async function showOlderHistory(fetchPage, signal) {
-    if (!initialFiltersUntouched || triedOlderHistory) {
-      return;
-    }
-    triedOlderHistory = true;
-    const start = new Date(filters.from);
-    start.setDate(start.getDate() - 30);
-    const extended = { ...filters, from: start.toISOString() };
-    const result = await fetchPage(extended);
-    if (!initialFiltersUntouched || signal.aborted || !result?.items.length) {
-      return;
-    }
-    initialFiltersUntouched = false;
-    filters = extended;
-    range.setBounds(start, new Date(filters.to));
-    notice.textContent = "No conversions in the last 30 days. Showing the last 60 days.";
-    notice.hidden = false;
-    return result;
-  }
 
   /** Applies search independently while retaining the last valid date range during edits. */
   function update(focusInvalid = false) {
-    initialFiltersUntouched = false;
-    notice.hidden = true;
     const query = new URLSearchParams(filters);
     query.set("search", search.input.value.trim());
     writeDateFilters(range, query, rangeError, focusInvalid);
@@ -1267,6 +1253,26 @@ function conversionStatus(value) {
   return historyBadge(value, "status", "juno-history-badge juno-conversion-status");
 }
 
+/** Formats the exchange's order parameters as uppercase labels. */
+function orderLabel(value, key) {
+  return display(value, key).replaceAll("_", " ").toUpperCase();
+}
+
+/** Identifies the order state through both its text and color. */
+function orderStatusBadge(value) {
+  return historyBadge(value, "status", "juno-history-badge juno-order-status");
+}
+
+/** Identifies the kind of ledger operation in the table and details dialog. */
+function transactionClassBadge(value) {
+  return historyBadge(value, "transactionClass", "juno-history-badge");
+}
+
+/** Distinguishes credits from debits in the table and details dialog. */
+function transactionDirectionBadge(value) {
+  return historyBadge(value, "direction", "juno-history-badge");
+}
+
 /** Groups the payment amount, handling terms, optional network data and references. */
 function paymentDetails(parent, item, walletName) {
   const view = editor(parent, "Payment details", "prices", true);
@@ -1308,6 +1314,68 @@ function paymentDetails(parent, item, walletName) {
     ...(item.reference ? [["Reference", item.reference]] : []),
     ...(item.remote_txid ? [["Provider transaction ID", item.remote_txid]] : []),
   ]));
+}
+
+/** Presents the order outcome, execution information and tracking identifiers. */
+function closedOrderDetails(parent, item) {
+  const view = editor(parent, "Order details", "operations", true);
+  view.dialog.classList.add("juno-conversion-details");
+  const summary = node("div", "juno-conversion-summary");
+  summary.append(orderStatusBadge(item.status), node("span", "", `${display(item.created_at_iso, "created_at_iso")} UTC`));
+  const terms = node("dl", "juno-conversion-terms");
+  terms.append(
+    detailValue("Instrument", display(item.instrument_id, "instrument_id")),
+    detailValue("Quantity", display(item.quantity, "quantity")),
+    detailValue("Price", display(item.price, "price")),
+  );
+  view.form.append(
+    summary, terms,
+    detailsGroup("Order terms", [
+      ["Wallet", display(item.wallet_id, "wallet_id")],
+      ["Side", orderLabel(item.side, "side")],
+      ["Type", orderLabel(item.type, "type")],
+      ["Time in force", orderLabel(item.time_in_force, "time_in_force")],
+      ["Quantity mode", orderLabel(item.quantity_mode, "quantity_mode")],
+      ...(item.stop_price == null ? [] : [["Stop price", display(item.stop_price, "stop_price")]]),
+      ...(item.expires_at_iso ? [["Expires (UTC)", display(item.expires_at_iso, "expires_at_iso")]] : []),
+    ]),
+    detailsGroup("Execution", [
+      ["Executed quantity", display(item.executed_quantity, "executed_quantity")],
+      ["Remaining quantity", display(item.remaining_quantity, "remaining_quantity")],
+      ["Updated (UTC)", display(item.updated_at_iso, "updated_at_iso")],
+    ]),
+    detailsGroup("References", [
+      ["Order ID", display(item.order_id, "order_id")],
+      ...(item.client_order_id ? [["Client order ID", item.client_order_id]] : []),
+    ]),
+  );
+  if (item.message) {
+    view.form.append(detailsGroup("Exchange message", [["Message", item.message]]));
+  }
+}
+
+/** Shows the ledger movement, resulting balance and full transaction references. */
+function accountTransactionDetails(parent, item, walletName) {
+  const view = editor(parent, "Account transaction details", "references", true);
+  view.dialog.classList.add("juno-conversion-details");
+  const summary = node("div", "juno-conversion-summary");
+  const badges = node("div", "juno-payment-badges");
+  badges.append(transactionClassBadge(item.transaction_class), transactionDirectionBadge(item.type));
+  summary.append(badges, node("span", "", `${display(item.created_at_iso, "created_at_iso")} UTC`));
+  const terms = node("dl", "juno-conversion-terms");
+  terms.append(
+    detailValue("Amount", amountWithCurrency(item.amount, item.currency_id)),
+    detailValue("Balance after", amountWithCurrency(item.post_balance, item.currency_id)),
+    detailValue("Wallet", walletName),
+  );
+  view.form.append(summary, terms, detailsGroup("References", [
+    ["Transaction ID", display(item.account_transaction_id, "account_transaction_id")],
+  ]));
+  if (item.comment) {
+    const comment = node("section", "juno-conversion-group");
+    comment.append(node("h3", "", "Comment"), node("p", "juno-account-transaction-comment", item.comment));
+    view.form.append(comment);
+  }
 }
 
 /** Displays the conversion outcome and financial terms before tracking references. */
@@ -1365,16 +1433,141 @@ function detailsGroup(title, entries) {
   return group;
 }
 
-/** Mounts the closed orders window with its own pagination. */
+/** Mounts closed orders with a local date range and exchange-side pagination. */
 function closedOrders(parent) {
   const bar = toolbar(parent);
-  paged(parent, bar, "closed-orders", columns.orders);
+  const form = node("form", "juno-toolbar juno-closed-order-filters");
+  const from = field("from", "From (local time)", { required: false, maxLength: 19, className: "filter-date-field" });
+  const to = field("to", "To (local time)", { required: false, maxLength: 19, className: "filter-date-field" });
+  const reset = button("Reset", "remove");
+  form.append(from.wrapper, to.wrapper, reset);
+  bar.append(form);
+  const range = window.DashboardDateRange.attach(form);
+  range.setRelativeDays(-7, 1);
+  const initialQuery = new URLSearchParams();
+  range.writeQuery(initialQuery);
+  let filters = Object.fromEntries(initialQuery);
+  /** Opens the details of the order selected in the table. */
+  const rowAction = (item) => detailsAction("View order details", () => closedOrderDetails(parent, item));
+  const page = paged(parent, bar, "closed-orders", columns.orders, () => filters, rowAction,
+    { emptyMessage: "No closed orders in this date range" });
+  const rangeError = node("p", "juno-status juno-conversion-range-notice juno-conversion-range-error");
+  rangeError.id = "closed-orders-date-range-error";
+  rangeError.setAttribute("role", "status");
+  rangeError.hidden = true;
+  from.input.setAttribute("aria-describedby", rangeError.id);
+  to.input.setAttribute("aria-describedby", rangeError.id);
+  bar.append(rangeError);
+
+  /** Applies a valid date range from page one. */
+  function update(focusInvalid = false) {
+    const query = new URLSearchParams(filters);
+    writeDateFilters(range, query, rangeError, focusInvalid);
+    const next = Object.fromEntries(query);
+    if (JSON.stringify(filters) !== JSON.stringify(next)) {
+      filters = next;
+      page.reset();
+    }
+  }
+
+  /** Validates the dates without navigating when Enter is pressed. */
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    update(true);
+  });
+  /** Restores the default date range. */
+  reset.addEventListener("click", () => {
+    range.setRelativeDays(-7, 1);
+    update();
+  });
+  debounce(form, update);
+}
+
+/** Mounts the trader's ledger with exchange-side filters and pagination. */
+async function accountTransactions(parent) {
+  const bar = toolbar(parent);
+  const wallets = await walletChoices().catch(showError) ?? [];
+  const walletNames = new Map(wallets);
+  const form = node("form", "juno-toolbar juno-transaction-filters");
+  const search = field("search", "Search", { type: "search", required: false, maxLength: 100, className: "juno-search" });
+  search.input.placeholder = "Transaction ID or comment";
+  const currency = field("currency_id", "Currency", { required: false, maxLength: 32, className: "juno-transaction-currency" });
+  currency.input.placeholder = "e.g. BTC";
+  const wallet = field("wallet_id", "Wallet", {
+    choices: [["", "All wallets", "icon-filter"], ...wallets], required: false, className: "juno-transaction-wallet",
+  });
+  const from = field("from", "From (local time)", { required: false, maxLength: 19, className: "juno-transaction-date" });
+  const to = field("to", "To (local time)", { required: false, maxLength: 19, className: "juno-transaction-date" });
+  form.append(search.wrapper, currency.wrapper, wallet.wrapper, from.wrapper, to.wrapper);
+  bar.append(form);
+  enhance(wallet);
+  const range = window.DashboardDateRange.attach(form);
+  const rangeError = node("p", "juno-status juno-conversion-range-notice juno-conversion-range-error");
+  rangeError.id = "account-transactions-date-error";
+  rangeError.setAttribute("role", "status");
+  rangeError.hidden = true;
+  from.input.setAttribute("aria-describedby", rangeError.id);
+  to.input.setAttribute("aria-describedby", rangeError.id);
+  bar.append(rangeError);
+
+  /** Shows the known wallet name and keeps an unlisted wallet identifiable. */
+  function walletName(id) {
+    return walletNames.get(id) ?? display(id, "wallet_id");
+  }
+
+  const definitions = [
+    ["created_at_iso", "Time (UTC)"], ["wallet_id", "Wallet", "label", walletName],
+    ["currency_id", "Currency"], ["transaction_class", "Class", "", transactionClassBadge],
+    ["type", "Direction", "", transactionDirectionBadge],
+    ["amount", "Amount", "number"], ["post_balance", "Balance after", "number"],
+    ["comment", "Comment", "label"],
+  ];
+  range.setRelativeDays(-7, 1);
+  const initialQuery = new URLSearchParams();
+  range.writeQuery(initialQuery);
+  let filters = Object.fromEntries(initialQuery);
+  /** Opens the transaction shown in this row. */
+  const rowAction = (item) => detailsAction("View account transaction details", () =>
+    accountTransactionDetails(parent, item, walletName(item.wallet_id)));
+  const page = paged(parent, bar, "account-transactions", definitions, () => filters, rowAction,
+    { emptyMessage: "No account transactions found" });
+  /** Applies a valid filter set from page one and leaves existing results visible during invalid edits. */
+  function update() {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries({
+      search: search.input.value.trim(), currency_id: currency.input.value.trim().toUpperCase(), wallet_id: wallet.input.value,
+    })) {
+      if (value) {
+        query.set(key, value);
+      }
+    }
+    try {
+      range.writeQuery(query, false);
+    } catch (error) {
+      rangeError.textContent = error.message;
+      rangeError.hidden = false;
+      return;
+    }
+    rangeError.hidden = true;
+    const next = Object.fromEntries(query);
+    if (JSON.stringify(filters) !== JSON.stringify(next)) {
+      filters = next;
+      page.reset();
+    }
+  }
+
+  /** Keeps Enter in a filter field from navigating away from the work window. */
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    update();
+  });
+  debounce(form, update);
 }
 
 /** Streams live spot prices while the active ticker window is visible. */
 function tickers(workspace, parent) {
   const bar = toolbar(parent);
-  const filter = field("instrument", "Filter instruments", { type: "search", required: false, className: "juno-search" });
+  const filter = field("instrument", "Filter symbols", { type: "search", required: false, className: "juno-search" });
   const status = node("p", "juno-status", "Connecting…");
   status.setAttribute("role", "status");
   bar.append(filter.wrapper, status);
@@ -1396,7 +1589,9 @@ function tickers(workspace, parent) {
       const items = [...snapshot.values()].filter((item) =>
         `${item.instrument_id} ${item.name || ""}`.toLowerCase().includes(term))
         .sort((a, b) => a.instrument_id.localeCompare(b.instrument_id));
-      render(items, term ? "No instruments match" : "Waiting for spot prices");
+      /** Adds the displayed spread without changing the streamed snapshot. */
+      const rows = items.map((item) => ({ ...item, spread: tickerSpread(item.ask, item.bid) }));
+      render(rows, term ? "No symbols match" : "Waiting for spot prices");
     });
   }
 
@@ -1461,7 +1656,32 @@ function tickers(workspace, parent) {
   connect();
 }
 
-/** Creates an invitation and presents its one-time copyable link. */
+/** Writes an invitation URL to the clipboard and confirms completion. */
+async function copyInvitationUrl(url) {
+  await navigator.clipboard.writeText(url);
+  window.DashboardToast.success("Invitation link copied");
+}
+
+/** Provides a selectable URL and a copy button in the invitation dialog. */
+function showInvitationLink(view, result) {
+  const link = field("invite_link", "Invitation link", { value: new URL(result.path, location.origin).href });
+  link.input.readOnly = true;
+  const copy = button("Copy link", "references", "primary-button");
+  /** Selects the link for manual copying if clipboard access is unavailable. */
+  copy.addEventListener("click", async () => {
+    try {
+      await copyInvitationUrl(link.input.value);
+    } catch {
+      link.input.select();
+    }
+  });
+  view.form.replaceChildren(link.wrapper);
+  view.addAction(copy, { primary: true });
+  view.status.textContent = `Expires ${display(result.expires_at, "expires_at")} UTC. Send this link to the invited administrator.`;
+  link.input.select();
+}
+
+/** Creates an invitation and presents its copyable link. */
 function inviteEditor(parent, refresh) {
   const view = editor(parent, "Invite administrator", "users");
   const email = field("email", "Email", { type: "email", maxLength: 254 });
@@ -1470,26 +1690,30 @@ function inviteEditor(parent, refresh) {
   view.form.append(email.wrapper, role.wrapper);
   view.addAction(submit, { primary: true });
   enhance(role);
+  /** Shows the link and refreshes the originating list after creation. */
   onSubmit(view.form, view.status, submit, async (input) => {
     const result = await api("/admin/v1/invites", { method: "POST", body: input });
-    const link = field("invite_link", "Invitation link", { value: new URL(result.path, location.origin).href });
-    link.input.readOnly = true;
-    const copy = button("Copy link", "references", "primary-button");
-    copy.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(link.input.value);
-        window.DashboardToast.success("Invitation link copied");
-      } catch {
-        link.input.select();
-      }
-    });
-    view.form.replaceChildren(link.wrapper);
     submit.remove();
-    view.addAction(copy, { primary: true });
-    view.status.textContent = `Expires ${display(result.expires_at, "expires_at")} UTC. Send this link to the invited administrator.`;
-    link.input.select();
+    showInvitationLink(view, result);
     refresh();
   });
+}
+
+/** Copies one active invitation, offering a selectable URL if the browser blocks copying. */
+async function copyInvitation(parent, id) {
+  try {
+    const result = await api(`/admin/v1/invites/${id}/link`);
+    const url = new URL(result.path, location.origin).href;
+    try {
+      await copyInvitationUrl(url);
+    } catch {
+      if (!parent.closest(".dashboard-workspace").hidden) {
+        showInvitationLink(editor(parent, "Invitation link", "references"), result);
+      }
+    }
+  } catch (error) {
+    showError(error);
+  }
 }
 
 /** Asks for explicit confirmation before an access revocation or MFA reset. */
@@ -1545,6 +1769,9 @@ function invitations(parent) {
   const inviteBar = toolbar(parent);
   const invites = paged(parent, inviteBar, "invites", columns.invites, undefined, (invite) =>
     window.TableActions.cell("Actions for " + invite.email, [
+      ...(invite.can_copy ? [{ label: "Copy invitation link", icon: "icon-references",
+        /** Retrieves the link for the selected invitation. */
+        run: () => copyInvitation(parent, invite.id) }] : []),
       { label: "Revoke invitation", icon: "icon-remove", danger: true,
         run: () => confirmAccess(parent, "Revoke invitation", `Revoke the invitation for ${invite.email}?`,
           "DELETE", `invites/${invite.id}`, undefined, invites.load) },
@@ -1629,6 +1856,7 @@ export async function mountWindowContent(workspace) {
   const mounts = {
     payments: () => payments(parent, trade),
     balances: () => balances(parent, trade),
+    "account-transactions": () => accountTransactions(parent),
     conversions: () => conversions(parent, trade),
     "closed-orders": () => closedOrders(parent),
     tickers: () => tickers(workspace, parent),

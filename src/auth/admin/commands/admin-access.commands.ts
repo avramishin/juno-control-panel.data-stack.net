@@ -1,20 +1,28 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import type { Knex } from "knex";
 import { AuditService } from "../../../audit/admin/audit.service";
+import { AESUtils } from "../../../common/aes-utils";
 import { ExchangeService } from "../../../exchange/exchange.service";
 import type { ExchangeDto } from "../../../exchange/admin/dto/exchange.dto";
 import { AdminSessionService, ENROLLMENT, type Actor, type AdministratorRow } from "../admin-session.service";
 import { hasAdministrators, SETUP_ENROLLMENT_BINDING } from "../admin-setup-state";
 import { digest, token } from "../credentials";
-import { adminRole, ROLE_CODES, type AdminRole } from "../roles";
+import { adminRole, canAccess, ROLE_CODES, type AdminRole } from "../roles";
 import type { FinishEnrollmentDto, FinishInviteDto, InviteDto, InviteEnrollmentDto } from "../dto/access.dto";
 
 interface InviteRow {
   id: number;
   code_hash: string;
+  code_encrypted: string | null;
   email: string;
   role: number;
   expires_at: Date;
+}
+
+export interface AdminInviteLink {
+  id: number;
+  path: string;
+  expires_at: string;
 }
 
 /** Uses the operator-facing role name in readable audit descriptions. */
@@ -64,10 +72,11 @@ export class CompleteSetupCommand {
 
 export class CreateAdminInviteCommand {
   /** Captures the invitation and its issuer. */
-  constructor(private readonly audit: AuditService, private readonly actor: Actor, private readonly input: InviteDto) {}
+  constructor(private readonly audit: AuditService, private readonly key: Buffer,
+    private readonly actor: Actor, private readonly input: InviteDto) {}
 
-  /** Creates an expiring invitation and returns its single plaintext link. */
-  async exec() {
+  /** Creates an expiring invitation and returns its copyable link. */
+  async exec(): Promise<AdminInviteLink> {
     const code = token();
     const expires_at = new Date(Date.now() + 48 * 60 * 60 * 1000);
     return this.audit.recordChange(async (trx) => {
@@ -81,7 +90,8 @@ export class CreateAdminInviteCommand {
         throw new ConflictException("ACTIVE_INVITE_ALREADY_EXISTS");
       }
       const [id] = await trx("admin_invites").insert({
-        code_hash: digest(code), email: this.input.email, role: ROLE_CODES[this.input.role],
+        code_hash: digest(code), code_encrypted: AESUtils.encrypt(this.key, code),
+        email: this.input.email, role: ROLE_CODES[this.input.role],
         inviter_id: this.actor.id, expires_at,
       });
       await this.audit.append(trx, this.actor, "invite_created",
@@ -89,6 +99,26 @@ export class CreateAdminInviteCommand {
         { invite_id: id, email: this.input.email, role: this.input.role });
       return { id, path: `/invite#${code}`, expires_at: expires_at.toISOString() };
     });
+  }
+}
+
+export class GetAdminInviteLinkCommand {
+  /** Captures the verified manager and invitation to copy. */
+  constructor(private readonly database: Knex, private readonly key: Buffer,
+    private readonly actor: Actor, private readonly id: number) {}
+
+  /** Reads a single active invitation and reconstructs its link. */
+  async exec(): Promise<AdminInviteLink> {
+    if (!canAccess(this.actor.role, "manage")) {
+      throw new ForbiddenException("ROLE_DENIED");
+    }
+    const invite = await this.database<InviteRow>("admin_invites")
+      .where({ id: this.id }).andWhere("expires_at", ">", new Date()).first("id", "code_encrypted", "expires_at");
+    if (!invite?.code_encrypted) {
+      throw new NotFoundException("INVITE_UNAVAILABLE");
+    }
+    const code = AESUtils.decrypt(this.key, invite.code_encrypted);
+    return { id: invite.id, path: `/invite#${code}`, expires_at: new Date(invite.expires_at).toISOString() };
   }
 }
 
@@ -209,8 +239,9 @@ async function assertManager(trx: Knex.Transaction, actor: Actor): Promise<void>
 }
 
 /** Reads an active invitation without disclosing the invited email by itself. */
-export async function loadInvite(db: Knex, code: string): Promise<InviteRow> {
-  const invite = await db<InviteRow>("admin_invites").where({ code_hash: digest(code) }).andWhere("expires_at", ">", new Date()).first();
+export async function loadInvite(db: Knex, code: string): Promise<Omit<InviteRow, "code_encrypted">> {
+  const invite = await db<InviteRow>("admin_invites").where({ code_hash: digest(code) }).andWhere("expires_at", ">", new Date())
+    .first("id", "code_hash", "email", "role", "expires_at");
   if (!invite) {
     throw new NotFoundException("INVITE_UNAVAILABLE");
   }

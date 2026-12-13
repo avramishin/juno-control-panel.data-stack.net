@@ -49,7 +49,7 @@ export function totpSecret(): string {
   return result;
 }
 
-/** Returns the matching TOTP step, allowing one step of clock skew. */
+/** Returns the matching unconsumed TOTP step, allowing two steps of clock skew. */
 export function verifyTotp(secret: string, code: string, after = -1, now = Date.now()): number | undefined {
   const bytes: number[] = [];
   let bits = 0;
@@ -63,13 +63,16 @@ export function verifyTotp(secret: string, code: string, after = -1, now = Date.
     }
   }
   const current = Math.floor(now / 30_000);
-  for (const step of [current, current - 1, current + 1]) {
+  for (const step of [current, current - 1, current + 1, current - 2, current + 2]) {
+    if (step < 0 || step <= after) {
+      continue;
+    }
     const input = Buffer.alloc(8);
     input.writeBigUInt64BE(BigInt(step));
     const hash = createHmac("sha1", Buffer.from(bytes)).update(input).digest();
     const offset = hash[hash.length - 1] & 15;
     const candidate = String((hash.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
-    if (step > after && equalSecret(candidate, code)) {
+    if (equalSecret(candidate, code)) {
       return step;
     }
   }
