@@ -84,8 +84,8 @@ function field(name, label, options = {}) {
 function setOptions(select, choices) {
   const previous = select.value;
   select.replaceChildren(...choices.map((choice) => {
-    const [value, label, icon = "icon-operations"] = choice;
-    return window.DashboardIconSelect.option(label, value, icon);
+    const [value, label, icon = "icon-operations", selectedLabel] = choice;
+    return window.DashboardIconSelect.option(label, value, icon, selectedLabel);
   }));
   if (choices.some(([value]) => value === previous)) {
     select.value = previous;
@@ -309,6 +309,7 @@ function editor(parent, title, icon, modal = false) {
   dialog.append(header, body, controls);
   workspace.append(dialog);
   const movement = new AbortController();
+  let moveTo;
   dialog.addEventListener("close", () => {
     movement.abort();
     dialog.remove();
@@ -324,7 +325,7 @@ function editor(parent, title, icon, modal = false) {
     heading.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown");
     heading.title = "Drag to move or use the arrow keys";
     dialog.show();
-    attachWindowMovement(workspace, dialog, movement.signal);
+    ({ moveTo } = attachWindowMovement(workspace, dialog, movement.signal));
     heading.focus({ preventScroll: true });
     dialog.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !event.defaultPrevented) {
@@ -342,7 +343,14 @@ function editor(parent, title, icon, modal = false) {
     (primary ? primaryActions : secondaryActions).append(action);
   }
 
-  return { dialog, heading, form, status, controls, close, addAction };
+  /** Centers a populated work editor over its originating window. */
+  function centerInWorkspace() {
+    const panel = workspace.querySelector(":scope > .dashboard-window").getBoundingClientRect();
+    const bounds = dialog.getBoundingClientRect();
+    moveTo?.(panel.left + (panel.width - bounds.width) / 2, panel.top + (panel.height - bounds.height) / 2);
+  }
+
+  return { dialog, heading, form, status, close, addAction, centerInWorkspace };
 }
 
 /** Runs a form action while disabling duplicate submits. */
@@ -389,11 +397,20 @@ function showError(error) {
 
 /** Builds selector choices from the active trader wallets. */
 async function walletChoices() {
-  const result = await api("/admin/v1/wallets");
-  return result.items.map(({ wallet_id, name, type }) => {
-    const main = wallet_id === "MAIN";
-    return [wallet_id, main ? "MAIN" : name || wallet_id, main ? "icon-assets" : type === "DERIVATIVES" ? "icon-market" : "icon-package"];
-  });
+  return (await loadWallets()).map(walletChoice);
+}
+
+/** Reads the active wallets for the configured trader. */
+async function loadWallets() {
+  const { items } = await api("/admin/v1/wallets");
+  return items;
+}
+
+/** Gives each wallet its display name and its type's icon. */
+function walletChoice({ wallet_id, name, type }) {
+  const main = wallet_id === "MAIN";
+  return [wallet_id, main ? "MAIN" : name || wallet_id,
+    main ? "icon-assets" : type === "DERIVATIVES" ? "icon-market" : "icon-package"];
 }
 
 /** Reads the latest balances for the selected trader wallet. */
@@ -427,7 +444,7 @@ function requireOperationNotRejected(result) {
   }
 }
 
-/** Presents the result of a transfer or conversion and allows a status check when needed. */
+/** Presents the conversion result and allows a status check when needed. */
 async function submitOperation(path, data, view, refresh) {
   const id = crypto.randomUUID();
   const statusPath = "/admin/v1/operations/" + id;
@@ -469,78 +486,57 @@ async function submitOperation(path, data, view, refresh) {
   }
 }
 
-/** Adds a confirmation stage before sending a financial mutation. */
-function confirm(view, submit, summary) {
-  const review = node("p", "juno-status", summary);
-  const confirmButton = button("Confirm submission", "check", "primary-button", "submit");
-  const back = button("Edit", "edit");
-  const editingActions = [...view.controls.querySelectorAll("button")].filter((action) => action !== view.close);
-  const previous = [...view.form.children, ...editingActions].map((element) => [element, element.hidden]);
-  for (const [element] of previous) {
-    element.hidden = true;
-  }
-  submit.disabled = true;
-  view.form.append(review);
-  view.addAction(back);
-  view.addAction(confirmButton, { primary: true });
-  confirmButton.focus();
-  back.addEventListener("click", () => {
-    review.remove();
-    confirmButton.remove();
-    back.remove();
-    for (const [element, hidden] of previous) {
-      element.hidden = hidden;
-    }
-    submit.disabled = false;
-    submit.focus();
-  });
+/** Keeps one operation ID per form until the submission is accepted or rejected. */
+function directSubmission(path, unconfirmedMessage) {
+  let unconfirmed;
 
-  /** Clears the completed confirmation while keeping the result and footer actions. */
-  function finish() {
-    view.form.replaceChildren();
-    confirmButton.remove();
-    back.remove();
-    for (const action of editingActions) {
-      action.remove();
+  /** Checks an earlier submission before sending the operation again with the same ID. */
+  return async (data) => {
+    const id = unconfirmed?.id ?? crypto.randomUUID();
+    let result;
+    let transportError;
+    if (unconfirmed) {
+      try {
+        result = await api(`/admin/v1/operations/${id}/reconcile`, { method: "POST" });
+      } catch (error) {
+        if (error.status !== 404 || error.message !== "OPERATION_NOT_FOUND") {
+          throw error;
+        }
+      }
     }
-  }
-
-  return { confirmButton, back, finish };
+    if (!result) {
+      ({ result, transportError } = await requestOperation(path, data, id));
+    }
+    if (result.status === "submitted") {
+      unconfirmed = undefined;
+      return result;
+    }
+    if (result.status === "rejected" || result.status === "trader_authenticator_required") {
+      unconfirmed = undefined;
+      requireOperationNotRejected(result);
+    }
+    const error = result.failure?.message ? new Error(result.failure.message) :
+      transportError ?? unconfirmed?.error ?? new Error(unconfirmedMessage);
+    unconfirmed = { id, error };
+    throw error;
+  };
 }
 
-/** Connects the transfer form to its two-stage submission. */
-function transferForm(view, submit, prepare, refresh) {
-  let review;
-  view.form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!review?.confirmButton.isConnected) {
-      if (event.submitter === submit) {
-        view.status.textContent = "";
-        const { summary } = prepare(Object.fromEntries(new FormData(view.form)));
-        review = confirm(view, submit, summary);
-      }
-      return;
-    }
-    if (event.submitter !== review.confirmButton || review.confirmButton.disabled) {
-      return;
-    }
-    view.status.textContent = "";
-    const values = Object.fromEntries(new FormData(view.form));
-    review.confirmButton.disabled = true;
-    review.back.disabled = true;
-    try {
-      const { data } = prepare(values);
-      const check = await submitOperation("/admin/v1/transfers", data, view, refresh);
-      review.finish();
-      if (view.dialog.open) {
-        (check ?? view.close).focus({ preventScroll: true });
-      }
-    } catch (error) {
-      showError(error);
-      review.back.disabled = false;
-      review.back.click();
-    }
-  });
+/** Checks whether an available balance can be used as an amount. */
+function hasAvailableAmount(balance) {
+  const amount = Number(balance);
+  return Number.isFinite(amount) && amount > 0;
+}
+
+/** Places MAX next to Amount and invokes the form's maximum-amount action. */
+function amountWithMax(amount, applyMaximum, title) {
+  const maxAmount = button("MAX", "amounts");
+  maxAmount.title = title;
+  maxAmount.disabled = true;
+  const amountControls = node("div", "juno-amount-with-max");
+  amountControls.append(amount.wrapper, maxAmount);
+  maxAmount.addEventListener("click", applyMaximum);
+  return { amountControls, maxAmount };
 }
 
 /** Displays both withdrawal types and the trader-specific MFA prompt. */
@@ -552,17 +548,44 @@ async function withdrawal(parent, refresh) {
   const route = field("payment_route_id", "Payment route", { choices: [], className: "juno-wide-field" });
   const wallet = field("wallet_id", "Wallet", { choices: wallets });
   const amount = field("amount", "Amount", { type: "number" });
+  let walletAccounts;
+  let previousRouteId;
+  let emptyRouteLabel;
+  const { amountControls, maxAmount } = amountWithMax(amount, applyMaximum, "Use the available balance after the estimated fee");
   const available = node("div", "juno-withdrawal-balance");
   const balanceValue = node("span", "juno-withdrawal-balance-value");
   balanceValue.id = `${view.form.id}-available-balance`;
   balanceValue.setAttribute("role", "status");
-  amount.input.setAttribute("aria-describedby", balanceValue.id);
   available.append(node("span", "juno-withdrawal-balance-label", "Available balance"), balanceValue);
-  available.hidden = true;
+  const feeSummary = node("div", "juno-withdrawal-balance");
+  const feeLabel = node("span", "juno-withdrawal-balance-label", "Estimated fee");
+  const feeValue = node("span", "juno-withdrawal-balance-value");
+  feeValue.id = `${view.form.id}-estimated-fee`;
+  feeValue.setAttribute("role", "status");
+  feeSummary.append(feeLabel, feeValue);
+  const debitSummary = node("div", "juno-withdrawal-balance");
+  const debitValue = node("strong", "juno-withdrawal-balance-value", "—");
+  debitValue.id = `${view.form.id}-total-debit`;
+  debitValue.setAttribute("role", "status");
+  debitSummary.append(node("span", "juno-withdrawal-balance-label", "Estimated total debit"), debitValue);
+  const summaries = node("div", "juno-balance-summary");
+  summaries.append(available, feeSummary, debitSummary);
+  summaries.hidden = true;
+  amount.input.setAttribute("aria-describedby", `${balanceValue.id} ${feeValue.id} ${debitValue.id}`);
   let balanceRequest;
-  let unconfirmedWithdrawal;
+  let feeRequest;
+  let feeTimer;
+  let calculatingMaximum = false;
+  const submitWithdrawal = directSubmission("/admin/v1/withdrawals", "The exchange did not confirm the withdrawal.");
   const address = field("crypto_address", "Destination address", { maxLength: 512, className: "juno-wide-field" });
-  const tag = field("crypto_address_tag_value", "Network memo or tag", { required: false });
+  const tag = field("crypto_address_tag_value", "Routing tag", { required: false, maxLength: 128, className: "juno-wide-field" });
+  const tagLabels = new Map([
+    ["destination_tag", "Destination tag"],
+    ["memo_id", "Memo ID"],
+    ["note", "Note"],
+    ["tag", "Tag"],
+  ]);
+  tag.input.pattern = ".*\\S.*";
   const traderCode = field("trader_totp", "Trader account authenticator code",
     { maxLength: 6, required: routeData.payments_mfa, className: "juno-wide-field" });
   const showCode = button("Enter trader authenticator code", "lock");
@@ -589,7 +612,7 @@ async function withdrawal(parent, refresh) {
     field("fiat_beneficiary_address_line_1", "Beneficiary address", { required: false }),
   ];
   const submit = button("Submit withdrawal", "check", "primary-button", "submit");
-  view.form.append(kind.wrapper, wallet.wrapper, route.wrapper, amount.wrapper, available, address.wrapper, tag.wrapper,
+  view.form.append(kind.wrapper, wallet.wrapper, route.wrapper, amountControls, summaries, address.wrapper, tag.wrapper,
     ...fiat.map(({ wrapper }) => wrapper), traderCode.wrapper);
   view.addAction(showCode);
   view.addAction(submit, { primary: true });
@@ -599,102 +622,185 @@ async function withdrawal(parent, refresh) {
     return routeData.items.find((item) => item.kind === withdrawalKind && item.payment_route_id === id);
   }
 
-  /** Shows only the selected currency's free balance and discards superseded requests. */
-  async function loadAvailableBalance() {
-    balanceRequest?.abort();
+  /** Returns the selected route currency's available balance in the current wallet. */
+  function selectedRouteBalance() {
     const currency = findRoute(kind.input.value, route.input.value)?.currency_id;
+    return walletAccounts?.get(currency);
+  }
+
+  /** Cancels estimates for previous form values and restores actions after an interrupted MAX. */
+  function cancelFeeEstimate() {
+    clearTimeout(feeTimer);
+    feeRequest?.abort();
+    if (calculatingMaximum) {
+      maxAmount.disabled = submit.disabled = !hasAvailableAmount(selectedRouteBalance());
+      calculatingMaximum = false;
+    }
+  }
+
+  /** Refreshes the fee for the entered amount or previews the fee at the full balance. */
+  function scheduleFeeEstimate() {
+    cancelFeeEstimate();
+    if (summaries.hidden) {
+      return;
+    }
+    const hasAmount = hasAvailableAmount(amount.input.value);
+    feeLabel.textContent = hasAmount ? "Estimated fee (added separately)" : "Estimated fee at full balance";
+    feeValue.textContent = "Estimating…";
+    debitValue.textContent = hasAmount ? "Estimating…" : "—";
+    /** Waits until the operator pauses before requesting the fee. */
+    feeTimer = setTimeout(() => estimateFee(false), 300);
+  }
+
+  /** Requests the maximum without allowing submission of the previous amount while it loads. */
+  function applyMaximum() {
+    cancelFeeEstimate();
+    calculatingMaximum = maxAmount.disabled = submit.disabled = true;
+    feeLabel.textContent = "Estimated fee (added separately)";
+    feeValue.textContent = "Estimating…";
+    debitValue.textContent = "Estimating…";
+    return estimateFee(true);
+  }
+
+  /** Applies a quote only while its route, destination, and amount are still current. */
+  async function estimateFee(maximum) {
+    const request = new AbortController();
+    feeRequest = request;
+    const enteredAmount = Number(amount.input.value);
+    const balance = Number(selectedRouteBalance());
+    const showDebit = maximum || hasAvailableAmount(enteredAmount);
+    const quoteAmount = maximum || !showDebit ? balance : enteredAmount;
+    const body = { kind: kind.input.value, payment_route_id: route.input.value, amount: quoteAmount, maximum };
+    if (!address.input.disabled && address.input.value.trim()) {
+      body.crypto_address = address.input.value.trim();
+    }
+    if (!tag.input.disabled && tag.input.value.trim()) {
+      body.crypto_address_tag_value = tag.input.value;
+    }
+    try {
+      const estimate = await api("/admin/v1/withdrawal-fees", { method: "POST", body, signal: request.signal });
+      if (request.signal.aborted || !view.dialog.open) {
+        return;
+      }
+      feeValue.textContent = amountWithCurrency(estimate.fee_amount, estimate.fee_currency_id);
+      if (showDebit) {
+        const currency = findRoute(body.kind, body.payment_route_id)?.currency_id;
+        debitValue.textContent = amountWithCurrency(estimate.total_debit, currency);
+      }
+      if (maximum) {
+        if (!hasAvailableAmount(estimate.amount)) {
+          window.DashboardToast.error("The available balance does not cover the withdrawal and its estimated fee.");
+          return;
+        }
+        amount.input.value = String(estimate.amount);
+        amount.input.focus({ preventScroll: true });
+      }
+    } catch (error) {
+      if (!request.signal.aborted && view.dialog.open) {
+        feeValue.textContent = "Unavailable";
+        debitValue.textContent = showDebit ? "Unavailable" : "—";
+        showError(error);
+      }
+    } finally {
+      if (maximum && !request.signal.aborted && view.dialog.open) {
+        calculatingMaximum = maxAmount.disabled = submit.disabled = false;
+      }
+    }
+  }
+
+  /** Updates destination fields and the amount controls for the selected route. */
+  function updateDestination() {
+    const selected = findRoute(kind.input.value, route.input.value);
+    const isCrypto = kind.input.value === "crypto";
+    address.wrapper.hidden = address.input.disabled = !isCrypto;
+    const tagType = isCrypto ? selected?.crypto_address_tag_type : undefined;
+    if (selected?.payment_route_id !== previousRouteId) {
+      tag.input.value = "";
+    }
+    tag.wrapper.firstElementChild.textContent = tagLabels.get(tagType) ?? "Routing tag";
+    tag.input.required = !!tagType;
+    tag.wrapper.hidden = tag.input.disabled = !tagType;
+    for (const entry of fiat) {
+      entry.wrapper.hidden = entry.input.disabled = isCrypto;
+    }
+    const balance = selectedRouteBalance();
+    summaries.hidden = maxAmount.disabled = submit.disabled = !hasAvailableAmount(balance);
+    balanceValue.textContent = summaries.hidden ? "" : amountWithCurrency(balance, selected.currency_id);
+    amount.input.value = "";
+    if (selected) {
+      previousRouteId = selected.payment_route_id;
+    }
+    scheduleFeeEstimate();
+  }
+
+  /** Lists routes of the current type whose currency has a positive available balance. */
+  function filterRoutes() {
+    /** Keeps routes for the current type whose currency can be withdrawn from this wallet. */
+    const fundedRoutes = routeData.items.filter((item) =>
+      item.kind === kind.input.value && hasAvailableAmount(walletAccounts?.get(item.currency_id)));
+    /** Shows the currency, route name, and network in the dropdown. */
+    const choices = fundedRoutes.map((item) =>
+      [item.payment_route_id, [item.currency_id, item.name, item.crypto_network].filter(Boolean).join(" · "),
+        item.kind === "crypto" ? "icon-globe" : "icon-prices"]);
+    route.input.disabled = choices.length === 0;
+    setOptions(route.input, choices.length ? choices : [["", emptyRouteLabel ?? "No routes with available balance", "icon-filter"]]);
+    /** Checks whether the previous route is still eligible. */
+    const previousRouteAvailable = fundedRoutes.some((item) => item.payment_route_id === previousRouteId);
+    if (previousRouteAvailable) {
+      route.input.value = previousRouteId;
+    }
+    updateDestination();
+  }
+
+  /** Refreshes route eligibility once per wallet change and ignores superseded reads. */
+  async function loadWalletAccounts() {
+    balanceRequest?.abort();
+    walletAccounts = undefined;
     const walletId = wallet.input.value;
-    available.hidden = !currency || !walletId;
-    if (available.hidden) {
-      balanceValue.textContent = "";
+    emptyRouteLabel = walletId ? "Loading balances…" : "Select a wallet";
+    filterRoutes();
+    if (!walletId) {
       return;
     }
     const request = new AbortController();
     balanceRequest = request;
-    balanceValue.textContent = "Loading…";
     try {
       const items = await walletBalances(walletId, request.signal);
       if (!request.signal.aborted && view.dialog.open) {
-        const freeBalance = items.find((item) => item.currency_id === currency)?.free_balance;
-        balanceValue.textContent = freeBalance == null ? "Unavailable" : amountWithCurrency(freeBalance, currency);
+        /** Indexes the wallet's available balances by currency. */
+        walletAccounts = new Map(items.map(({ currency_id, free_balance }) => [currency_id, free_balance]));
+        emptyRouteLabel = undefined;
+        filterRoutes();
       }
     } catch (error) {
       if (!request.signal.aborted && view.dialog.open) {
-        balanceValue.textContent = "Unavailable";
+        emptyRouteLabel = "Balances unavailable";
+        filterRoutes();
         showError(error);
       }
     }
   }
 
-  /** Applies the route's destination requirements to the form. */
-  function updateDestination() {
-    const isCrypto = kind.input.value === "crypto";
-    address.wrapper.hidden = address.input.disabled = !isCrypto;
-    const tagType = findRoute(kind.input.value, route.input.value)?.crypto_address_tag_type;
-    tag.input.required = !!tagType;
-    tag.wrapper.hidden = tag.input.disabled = !isCrypto || !tagType;
-    for (const entry of fiat) {
-      entry.wrapper.hidden = entry.input.disabled = isCrypto;
-    }
-    submit.disabled = !route.input.value;
-    if (!route.input.value) {
-      view.status.textContent = "No enabled withdrawal routes for this type.";
-    } else {
-      view.status.textContent = "";
-    }
-    void loadAvailableBalance();
-  }
-
-  /** Shows only active routes for the selected withdrawal type. */
-  function filterRoutes() {
-    const choices = routeData.items.filter((item) => item.kind === kind.input.value)
-      .map((item) => [item.payment_route_id, [item.currency_id, item.name, item.crypto_network].filter(Boolean).join(" · "),
-        item.kind === "crypto" ? "icon-globe" : "icon-prices"]);
-    setOptions(route.input, choices);
-    updateDestination();
-  }
   kind.input.addEventListener("change", filterRoutes);
   route.input.addEventListener("change", updateDestination);
-  wallet.input.addEventListener("change", loadAvailableBalance);
-  view.dialog.addEventListener("close", () => balanceRequest?.abort(), { once: true });
-  filterRoutes();
+  wallet.input.addEventListener("change", loadWalletAccounts);
+  amount.input.addEventListener("input", scheduleFeeEstimate);
+  address.input.addEventListener("input", scheduleFeeEstimate);
+  tag.input.addEventListener("input", scheduleFeeEstimate);
+  /** Cancels pending reads when the withdrawal form closes. */
+  view.dialog.addEventListener("close", () => {
+    balanceRequest?.abort();
+    cancelFeeEstimate();
+  }, { once: true });
   enhance(kind, wallet, route);
-
-  /** Checks an earlier submission before sending a withdrawal with the same operation ID. */
-  async function submitWithdrawal(data) {
-    const id = unconfirmedWithdrawal?.id ?? crypto.randomUUID();
-    let result;
-    let transportError;
-    if (unconfirmedWithdrawal) {
-      try {
-        result = await api(`/admin/v1/operations/${id}/reconcile`, { method: "POST" });
-      } catch (error) {
-        if (error.status !== 404 || error.message !== "OPERATION_NOT_FOUND") {
-          throw error;
-        }
-      }
-    }
-    if (!result) {
-      ({ result, transportError } = await requestOperation("/admin/v1/withdrawals", data, id));
-    }
-    if (result.status === "submitted") {
-      unconfirmedWithdrawal = undefined;
-      return result;
-    }
-    if (result.status === "rejected" || result.status === "trader_authenticator_required") {
-      unconfirmedWithdrawal = undefined;
-      requireOperationNotRejected(result);
-    }
-    const error = result.failure?.message ? new Error(result.failure.message) :
-      transportError ?? unconfirmedWithdrawal?.error ?? new Error("The exchange did not confirm the withdrawal.");
-    unconfirmedWithdrawal = { id, error };
-    throw error;
-  }
+  void loadWalletAccounts();
 
   /** Submits the withdrawal and clears the fields only after confirmed acceptance. */
   onSubmit(view.form, view.status, submit, async (values) => {
+    cancelFeeEstimate();
     const { kind, payment_route_id, wallet_id, amount, crypto_address, crypto_address_tag_value, trader_totp, ...bank } = values;
-    const data = { kind, payment_route_id, wallet_id, amount: Number(amount), ...(trader_totp ? { trader_totp } : {}) };
+    const data = { kind, payment_route_id, wallet_id, amount: Number(amount), fees_included: "off",
+      ...(trader_totp ? { trader_totp } : {}) };
     if (kind === "crypto") {
       Object.assign(data, { crypto_address, ...(crypto_address_tag_value ? { crypto_address_tag_value } : {}) });
     } else {
@@ -717,6 +823,7 @@ async function withdrawal(parent, refresh) {
       }
     } catch (error) {
       view.status.textContent = "";
+      scheduleFeeEstimate();
       needsTraderCode = (error.code ?? error.message) === "TRADER_AUTHENTICATOR_REQUIRED";
       throw error;
     } finally {
@@ -740,19 +847,137 @@ async function transfer(parent, selected, refresh) {
   const view = editor(parent, "Transfer between wallets", "conversions");
   view.form.classList.add("juno-form-columns");
   const from = field("from_wallet_id", "From wallet", { choices });
-  from.input.value = selected;
+  from.input.value = choices.some(([id]) => id === selected) ? selected : choices[0][0];
   const to = field("to_wallet_id", "To wallet", { choices });
-  to.input.value = choices.find(([id]) => id !== selected)[0];
-  const currency = field("currency_id", "Currency", { maxLength: 32 });
+  to.input.value = choices.find(([id]) => id !== from.input.value)[0];
+  const prompt = ["", "Select currency", "icon-filter"];
+  const currency = field("currency_id", "Currency", { choices: [prompt], className: "juno-wide-field" });
   const amount = field("amount", "Amount", { type: "number" });
-  const submit = button("Review transfer", "details", "primary-button", "submit");
-  view.form.append(from.wrapper, to.wrapper, currency.wrapper, amount.wrapper);
+  let fromAccounts;
+  /** Fills Amount with the source wallet's available balance at its original precision. */
+  function applyMaximum() {
+    amount.input.value = String(fromAccounts.get(currency.input.value)).trim();
+    amount.input.focus({ preventScroll: true });
+  }
+  const { amountControls, maxAmount } = amountWithMax(amount, applyMaximum, "Use the available balance in the source wallet");
+  amountControls.classList.add("juno-wide-field");
+  const submit = button("Submit transfer", "check", "primary-button", "submit");
+  const submitTransfer = directSubmission("/admin/v1/transfers", "The exchange did not confirm the transfer.");
+  const fromBalance = walletBalanceField(from, "from");
+  const toBalance = walletBalanceField(to, "to");
+  amount.input.setAttribute("aria-describedby", fromBalance.value.id);
+  view.form.append(fromBalance.group, toBalance.group, currency.wrapper, amountControls);
   view.addAction(submit, { primary: true });
-  enhance(from, to);
-  transferForm(view, submit, (values) => ({
-    data: { ...values, amount: Number(values.amount) },
-    summary: `Transfer ${values.amount} ${values.currency_id} from ${values.from_wallet_id} to ${values.to_wallet_id}.`,
-  }), refresh);
+  enhance(from, to, currency);
+  let balanceRequest;
+  let toAccounts;
+
+  /** Groups a wallet selector with its live available-balance readout. */
+  function walletBalanceField(wallet, side) {
+    const group = node("div", "juno-balance-summary");
+    const summary = node("div", "juno-withdrawal-balance");
+    const value = node("span", "juno-withdrawal-balance-value");
+    value.id = `${view.form.id}-${side}-balance`;
+    value.setAttribute("role", "status");
+    wallet.input.setAttribute("aria-describedby", value.id);
+    summary.append(node("span", "juno-withdrawal-balance-label", "Available balance"), value);
+    group.append(wallet.wrapper, summary);
+    return { group, value };
+  }
+
+  /** Keeps missing currency accounts distinct from zero balances and failed reads. */
+  function balanceText(accounts, id) {
+    if (!accounts) {
+      return "Unavailable";
+    }
+    if (!id) {
+      return accounts.size ? "Choose a currency" : "No currency accounts";
+    }
+    if (!accounts.has(id)) {
+      return "No account";
+    }
+    const balance = accounts.get(id);
+    return balance == null ? "Unavailable" : amountWithCurrency(balance, id);
+  }
+
+  /** Updates both balance readouts after a currency is selected. */
+  function showSelectedBalances() {
+    const id = currency.input.value;
+    fromBalance.value.textContent = balanceText(fromAccounts, id);
+    toBalance.value.textContent = balanceText(toAccounts, id);
+    maxAmount.disabled = !id;
+  }
+
+  /** Indexes a successful balance read and reports a failure without blocking the other wallet. */
+  function readAccounts(result) {
+    if (result.status === "rejected") {
+      showError(result.reason);
+      return undefined;
+    }
+    /** Keeps one available amount per currency. */
+    return new Map(result.value.map(({ currency_id, free_balance }) => [currency_id, free_balance]));
+  }
+
+  /** Reads the selected wallets together and discards results for an older pair. */
+  async function loadBalances() {
+    balanceRequest?.abort();
+    const request = new AbortController();
+    balanceRequest = request;
+    currency.input.disabled = maxAmount.disabled = submit.disabled = true;
+    fromBalance.value.textContent = toBalance.value.textContent = "Loading…";
+    const fromId = from.input.value;
+    const toId = to.input.value;
+    const source = walletBalances(fromId, request.signal);
+    const destination = fromId === toId ? source : walletBalances(toId, request.signal);
+    const [sourceResult, destinationResult] = await Promise.allSettled([source, destination]);
+    if (request.signal.aborted || !view.dialog.open) {
+      return;
+    }
+    fromAccounts = readAccounts(sourceResult);
+    toAccounts = source === destination ? fromAccounts : readAccounts(destinationResult);
+    /** Includes only currencies with a positive available balance in the source wallet. */
+    const availableAccounts = Array.from(fromAccounts ?? []).filter(([, balance]) => hasAvailableAmount(balance));
+    /** Shows both wallet balances while keeping the currency code as the form value. */
+    const options = availableAccounts.map(([id]) =>
+      [id, `${id} · From: ${balanceText(fromAccounts, id)} · To: ${balanceText(toAccounts, id)}`, "icon-amounts", id]);
+    const previousCurrency = currency.input.value;
+    const placeholder = options.length || !fromAccounts ? prompt : ["", "No currencies with available balance", "icon-filter"];
+    setOptions(currency.input, [placeholder, ...options]);
+    if (currency.input.value !== previousCurrency) {
+      amount.input.value = "";
+    }
+    currency.input.disabled = submit.disabled = options.length === 0;
+    showSelectedBalances();
+    if (fromAccounts && options.length === 0) {
+      fromBalance.value.textContent = "No available balance";
+    }
+  }
+
+  /** Requires an explicit amount for the newly selected currency. */
+  currency.input.addEventListener("change", () => {
+    amount.input.value = "";
+    showSelectedBalances();
+  });
+  from.input.addEventListener("change", loadBalances);
+  to.input.addEventListener("change", loadBalances);
+  /** Cancels any pending balance updates when the transfer form closes. */
+  view.dialog.addEventListener("close", () => balanceRequest?.abort(), { once: true });
+  void loadBalances();
+
+  /** Sends the transfer from the original form and closes it only after acceptance. */
+  onSubmit(view.form, view.status, submit, async (values) => {
+    view.status.textContent = "Submitting transfer…";
+    view.form.inert = true;
+    try {
+      const { exchange_id } = await submitTransfer({ ...values, amount: Number(values.amount) });
+      view.dialog.close();
+      window.DashboardToast.success(`Transfer accepted by exchange · ${exchange_id}`);
+      refresh();
+    } finally {
+      view.status.textContent = "";
+      view.form.inert = false;
+    }
+  });
 }
 
 /** Requests a quote, shows its terms, and submits only after explicit confirmation. */
@@ -971,9 +1196,10 @@ function conversionSide(label, currency, amount) {
   return { group, mode };
 }
 
-/** Opens a creation editor from the shared plus button. */
-function createAction(bar, label, run) {
-  const trigger = toolbarButton(label, "add", "primary-button");
+/** Opens an editor from its toolbar button. */
+function createAction(bar, label, run, { icon = "add", style = "primary-button" } = {}) {
+  const trigger = toolbarButton(label, icon, style);
+  /** Shows errors from opening the editor and ignores concurrent clicks. */
   trigger.addEventListener("click", async () => {
     trigger.disabled = true;
     try {
@@ -1082,11 +1308,101 @@ async function payments(parent, trade) {
   }
 }
 
+/** Opens the wallet creation editor for the configured trader. */
+function createWalletEditor(parent, onCreated) {
+  const view = editor(parent, "Create wallet", "assets");
+  view.dialog.classList.add("juno-create-wallet-editor");
+  const name = field("name", "Wallet name", { maxLength: 20 });
+  name.input.minLength = 2;
+  const type = field("type", "Wallet type", { choices: [
+    ["PERSONAL", "Personal", "icon-package"],
+    ["DERIVATIVES", "Derivatives", "icon-market"],
+  ] });
+  const submit = button("Create wallet", "add", "primary-button", "submit");
+  const createWallet = directSubmission("/admin/v1/wallets", "The exchange did not confirm wallet creation.");
+  view.form.append(name.wrapper, type.wrapper);
+  view.addAction(submit, { primary: true });
+  enhance(type);
+  view.centerInWorkspace();
+  name.input.focus({ preventScroll: true });
+
+  /** Adds the new wallet to Balances after the exchange accepts it. */
+  onSubmit(view.form, view.status, submit, async (values) => {
+    const name = values.name.trim();
+    view.status.textContent = "Creating wallet…";
+    view.form.inert = true;
+    try {
+      const { exchange_id } = await createWallet({ name, type: values.type });
+      view.dialog.close();
+      onCreated({ wallet_id: exchange_id, name, type: values.type });
+      window.DashboardToast.success(`Created wallet “${name}”.`);
+    } finally {
+      view.status.textContent = "";
+      view.form.inert = false;
+    }
+  });
+}
+
+/** Opens a prefilled name editor for the selected personal wallet. */
+function renameWalletEditor(parent, wallet, onRenamed) {
+  const view = editor(parent, "Rename wallet", "edit");
+  view.dialog.classList.add("juno-wallet-editor");
+  const name = field("name", "Wallet name", { value: wallet.name, maxLength: 20 });
+  name.input.minLength = 2;
+  const submit = button("Save name", "save", "primary-button", "submit");
+  const rename = directSubmission(`/admin/v1/wallets/${encodeURIComponent(wallet.wallet_id)}/rename`,
+    "The exchange did not confirm the wallet rename.");
+  view.form.append(name.wrapper);
+  view.addAction(submit, { primary: true });
+  view.centerInWorkspace();
+  name.input.focus({ preventScroll: true });
+
+  /** Applies a changed name after the exchange accepts it. */
+  onSubmit(view.form, view.status, submit, async (values) => {
+    const name = values.name.trim();
+    if (name === wallet.name) {
+      view.dialog.close();
+      return;
+    }
+    view.form.inert = true;
+    try {
+      await rename({ name });
+      view.dialog.close();
+      onRenamed({ ...wallet, name });
+      window.DashboardToast.success(`Renamed wallet to “${name}”.`);
+    } finally {
+      view.form.inert = false;
+    }
+  });
+}
+
+/** Requires confirmation before removing the selected wallet from active use. */
+function deactivateWalletDialog(parent, wallet, onDeactivated) {
+  const view = editor(parent, "Deactivate wallet", "lock", true);
+  const submit = button("Deactivate wallet", "lock", "ghost-button registry-danger-button", "submit");
+  const deactivate = directSubmission(`/admin/v1/wallets/${encodeURIComponent(wallet.wallet_id)}/deactivate`,
+    "The exchange did not confirm wallet deactivation.");
+  view.form.append(node("p", "", `Deactivate “${wallet.name || wallet.wallet_id}”? Transfer any remaining funds before deactivating.`));
+  view.addAction(submit, { primary: true });
+
+  /** Removes the wallet from Balances after the exchange confirms it. */
+  onSubmit(view.form, view.status, submit, async () => {
+    await deactivate({});
+    view.dialog.close();
+    onDeactivated(wallet.wallet_id);
+    window.DashboardToast.success("Wallet deactivated.");
+  });
+}
+
 /** Mounts wallet balances and filters the selected wallet's full result locally. */
 async function balances(parent, trade) {
   const bar = toolbar(parent);
-  const wallet = field("wallet_id", "Wallet", { choices: await walletChoices() });
+  /** Indexes the wallets so menu items can use their current names and types. */
+  const wallets = new Map((await loadWallets()).map((item) => [item.wallet_id, item]));
+  const wallet = field("wallet_id", "Wallet", { choices: Array.from(wallets.values(), walletChoice) });
   wallet.input.value = "MAIN";
+  const walletActions = toolbarButton("Wallet actions", "gear");
+  walletActions.hidden = true;
   const currency = field("currency_id", "Currency", { type: "search", required: false, maxLength: 32 });
   currency.input.placeholder = "e.g. BTC";
   const zeroFilter = node("label", "juno-balance-zero-filter");
@@ -1096,7 +1412,7 @@ async function balances(parent, trade) {
   showZero.setAttribute("role", "switch");
   zeroFilter.append(showZero, node("span", "", "Show zero balances"));
   const refresh = toolbarButton("Refresh", "reload");
-  bar.append(wallet.wrapper, currency.wrapper, zeroFilter, refresh);
+  bar.append(wallet.wrapper, walletActions, currency.wrapper, zeroFilter, refresh);
   enhance(wallet);
   const render = table(parent, columns.balances);
   let current;
@@ -1123,6 +1439,7 @@ async function balances(parent, trade) {
 
   /** Refreshes only the last selected wallet. */
   async function load() {
+    walletActions.hidden = !trade || !wallet.input.value || wallet.input.value === "MAIN";
     current?.abort();
     const request = new AbortController();
     current = request;
@@ -1140,12 +1457,64 @@ async function balances(parent, trade) {
       }
     }
   }
+
+  /** Rebuilds the selector from the active wallets and refreshes the current balances. */
+  function refreshWallets(selectedId) {
+    setOptions(wallet.input, Array.from(wallets.values(), walletChoice));
+    wallet.input.value = selectedId;
+    void load();
+  }
+
+  /** Selects a wallet after the exchange confirms creation. */
+  function showCreatedWallet(created) {
+    wallets.set(created.wallet_id, created);
+    refreshWallets(created.wallet_id);
+  }
+
+  /** Updates the name while preserving the operator's current selection. */
+  function showRenamedWallet(renamed) {
+    wallets.set(renamed.wallet_id, renamed);
+    refreshWallets(wallet.input.value);
+  }
+
+  /** Selects MAIN if the wallet that was removed is still selected. */
+  function removeWallet(id) {
+    const wasSelected = wallet.input.value === id;
+    wallets.delete(id);
+    refreshWallets(wasSelected ? "MAIN" : wallet.input.value);
+    if (wasSelected) {
+      wallet.input.nextElementSibling?.querySelector("[role=combobox]")?.focus({ preventScroll: true });
+    }
+  }
+
+  /** Offers the actions Vakotrade supports for the currently selected wallet. */
+  function availableWalletActions() {
+    const selected = wallets.get(wallet.input.value);
+    if (!selected || selected.wallet_id === "MAIN") {
+      return [];
+    }
+    const actions = [];
+    if (!selected.type || selected.type === "PERSONAL") {
+      /** Opens an editor for the selected personal wallet. */
+      const rename = () => renameWalletEditor(parent, selected, showRenamedWallet);
+      actions.push({ label: "Rename wallet", icon: "icon-edit", run: rename });
+    }
+    /** Opens the confirmation for the selected wallet. */
+    const deactivate = () => deactivateWalletDialog(parent, selected, removeWallet);
+    actions.push({ label: "Deactivate wallet", icon: "icon-lock", danger: true, run: deactivate });
+    return actions;
+  }
   debounce(currency.input, renderFiltered);
   debounce(showZero, renderFiltered);
   wallet.input.addEventListener("change", load);
   refresh.addEventListener("click", load);
   if (trade) {
-    createAction(bar, "Transfer between wallets", () => transfer(parent, wallet.input.value, load));
+    window.TableActions.attach(walletActions, "Wallet actions", availableWalletActions);
+    /** Opens the existing transfer form for the active wallet. */
+    createAction(bar, "Transfer between wallets", () => transfer(parent, wallet.input.value, load),
+      { icon: "conversions", style: "ghost-button" });
+    /** Opens the creation form from the primary plus action. */
+    createAction(bar, "Create wallet", () => createWalletEditor(parent, showCreatedWallet));
   }
   await load();
 }
@@ -1684,12 +2053,14 @@ function showInvitationLink(view, result) {
 /** Creates an invitation and presents its copyable link. */
 function inviteEditor(parent, refresh) {
   const view = editor(parent, "Invite administrator", "users");
+  view.dialog.classList.add("juno-invite-editor");
   const email = field("email", "Email", { type: "email", maxLength: 254 });
   const role = field("role", "Role", { choices: roles });
   const submit = button("Create invitation", "add", "primary-button", "submit");
   view.form.append(email.wrapper, role.wrapper);
   view.addAction(submit, { primary: true });
   enhance(role);
+  view.centerInWorkspace();
   /** Shows the link and refreshes the originating list after creation. */
   onSubmit(view.form, view.status, submit, async (input) => {
     const result = await api("/admin/v1/invites", { method: "POST", body: input });

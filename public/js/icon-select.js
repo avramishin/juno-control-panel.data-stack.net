@@ -5,9 +5,12 @@
   let next_id = 0;
 
   /** Builds an option for a select whose choices are loaded from the API. */
-  function option(label, value, icon_class) {
+  function option(label, value, icon_class, selected_label) {
     const item = new Option(label, value);
     item.dataset.icon = icon_class;
+    if (selected_label !== undefined) {
+      item.dataset.selectedLabel = selected_label;
+    }
     return item;
   }
 
@@ -102,7 +105,7 @@
       close();
       const item = select.selectedOptions[0];
       setIcon(selected_icon, item);
-      selected_text.textContent = item?.label ?? "";
+      selected_text.textContent = item?.dataset.selectedLabel ?? item?.label ?? "";
       const disabled = select.matches(":disabled");
       trigger.setAttribute("aria-disabled", String(disabled));
       trigger.tabIndex = disabled ? -1 : 0;

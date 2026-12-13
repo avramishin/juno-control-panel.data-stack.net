@@ -6,7 +6,7 @@ import type { Actor } from "../../auth/admin/admin-session.service";
 export const AUDIT = {
   setup: 1, invite_created: 2, invite_accepted: 3, invite_revoked: 4, role_changed: 5,
   access_changed: 6, mfa_reset: 7, exchange_changed: 8, withdrawal: 9, transfer: 10, conversion: 11,
-  exchange_submission: 12, conversion_quote: 13,
+  exchange_submission: 12, conversion_quote: 13, wallet_created: 14, wallet_renamed: 15, wallet_deactivated: 16,
 } as const;
 export type AuditAction = keyof typeof AUDIT;
 

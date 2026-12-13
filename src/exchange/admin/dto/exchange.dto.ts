@@ -62,6 +62,7 @@ export class WithdrawalDto extends OperationDto {
   @IsString() @Length(1, 128) payment_route_id!: string;
   @IsString() @Length(1, 100) wallet_id!: string;
   @IsNumber() @Min(Number.MIN_VALUE) amount!: number;
+  @IsOptional() @IsIn(["on", "off"]) fees_included?: "on" | "off";
   @IsOptional() @Matches(/^\d{6}$/) trader_totp?: string;
   @IsOptional() @IsString() @Length(1, 512) crypto_address?: string;
   @IsOptional() @IsString() @Length(1, 128) crypto_address_tag_value?: string;

@@ -1699,11 +1699,7 @@ html {
 }
 body {
   min-height: 100vh;
-  background:
-    radial-gradient(rgba(17, 17, 17, 0.11) 1px, transparent 1px) 0 0 / 20px 20px,
-    radial-gradient(rgba(17, 17, 17, 0.11) 1px, transparent 1px) 10px 10px /
-      20px 20px,
-    var(--bg);
+  background: var(--surface);
   font-family: var(--sans);
   -webkit-font-smoothing: antialiased;
 }

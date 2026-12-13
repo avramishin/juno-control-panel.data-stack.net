@@ -61,10 +61,14 @@
   /** Reuses the page-level menu so table overflow cannot clip it. */
   function open(button, actions, focus_last = false) {
     close();
+    const items = typeof actions === "function" ? actions() : actions;
+    if (!items.length) {
+      return;
+    }
     trigger = button;
     trigger.setAttribute("aria-expanded", "true");
     menu.setAttribute("aria-label", trigger.getAttribute("aria-label"));
-    menu.replaceChildren(...actions.map(menuItem));
+    menu.replaceChildren(...items.map(menuItem));
     menu.hidden = false;
     positionMenu();
     (focus_last ? menu.lastElementChild : menu.firstElementChild)?.focus({ preventScroll: true });

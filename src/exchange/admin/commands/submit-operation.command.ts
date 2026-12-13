@@ -6,7 +6,7 @@ import { adminRole, canAccess } from "../../../auth/admin/roles";
 import { ExchangeError, ExchangeService, type ConnectionRow } from "../../exchange.service";
 
 export const SUBMISSION = { pending: 1, submitted: 2, rejected: 3, unknown: 4, trader_authenticator_required: 5 } as const;
-type Action = "withdrawal" | "transfer" | "conversion";
+type Action = "withdrawal" | "transfer" | "conversion" | "wallet_created" | "wallet_renamed" | "wallet_deactivated";
 export interface OperationRow {
   id: string;
   admin_id: number;

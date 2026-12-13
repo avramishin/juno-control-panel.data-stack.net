@@ -1,6 +1,7 @@
 /** Drives the login, invitation and bootstrap pages without persisting form values. */
 (() => {
   "use strict";
+  void import("/js/particles-background.js");
   const page = document.body.dataset.authPage;
   const forms = [...document.querySelectorAll("[data-auth-step]")];
   const progress = document.querySelectorAll("[data-progress-step]");

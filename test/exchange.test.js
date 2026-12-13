@@ -22,6 +22,153 @@ test("all server-owned GraphQL documents parse", () => {
   }
 });
 
+test("wallet creation validates the trader wallet type and records confirmed creation once", async () => {
+  const { CreateWalletCommand } = require("../dist/exchange/admin/commands/create-wallet.command");
+  const { CreateWalletDto } = require("../dist/exchange/admin/dto/create-wallet.dto");
+  const { ValidationPipe } = require("@nestjs/common");
+  const pipe = new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true });
+  const operation_id = "123e4567-e89b-42d3-a456-000000000001";
+  /** Applies the same body validation as the wallet endpoint. */
+  const validate = (body) => pipe.transform(body, { type: "body", metatype: CreateWalletDto });
+  const input = await validate({ operation_id, name: " New wallet " });
+  assert.equal(input.name, "New wallet");
+  assert.equal(input.type, "PERSONAL");
+  await assert.rejects(validate({ operation_id, name: "New wallet", type: "INTERNAL" }), { status: 400 });
+  await assert.rejects(validate({ operation_id, name: " x " }), { status: 400 });
+  await assert.rejects(validate({ operation_id, name: "New wallet", user_id: "another-user" }), { status: 400 });
+
+  const actor = { id: 8, email: "operator@example.test", session_id: 1, ip_address: "127.0.0.1" };
+  const connection = { revision: 1 };
+  const operations = new Map();
+  const requests = [];
+  const events = [];
+  /** Models the existing exchange operation and the authorization reads within its transaction. */
+  function transaction(table) {
+    let id;
+    const query = {
+      /** Tracks the operation selected by the command. */
+      where(filter) { id = filter.id; return query; },
+      /** Allows the authorization row to be read under lock. */
+      forUpdate() { return query; },
+      /** Allows the connection revision to be read under lock. */
+      forShare() { return query; },
+      /** Returns the requested role, revision, or stored operation. */
+      async first() {
+        return { administrators: { role: 2 }, exchange_connections: connection }[table] ?? operations.get(id);
+      },
+      /** Records the operation before the first exchange call. */
+      async insert(row) { operations.set(row.id, row); },
+      /** Stores the confirmed operation outcome. */
+      async update(values) { Object.assign(operations.get(id), values); },
+    };
+    return query;
+  }
+  const audit = {
+    /** Runs the command's audited changes with the simulated transaction. */
+    recordChange: (run) => run(transaction),
+    /** Records the verified operator, action, summary, and event details. */
+    append: async (...entry) => events.push(entry),
+  };
+  const exchange = {
+    /** Returns the current exchange revision. */
+    connection: async () => connection,
+    /** Confirms the session is available for this exchange. */
+    credential: async () => "fixture-session",
+    /** Confirms a single server-owned create_wallet operation. */
+    request: async (...request) => { requests.push(request); return { wallet_id: "new-id" }; },
+  };
+  const command = new CreateWalletCommand(audit, exchange, actor, input);
+  const expected = { operation_id, status: "submitted", exchange_id: "new-id" };
+  assert.deepEqual(await command.exec(), expected);
+  assert.deepEqual(await command.exec(), expected);
+  assert.deepEqual(requests, [[connection, "create_wallet", documents.CREATE_WALLET,
+    { name: "New wallet", type: "PERSONAL" }, operation_id]]);
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[1].slice(0, 3), [transaction, actor, "wallet_created"]);
+  assert.match(events[1][3], /personal wallet “New wallet” was accepted/);
+  assert.equal(events[1][4].exchange_id, "new-id");
+});
+
+test("wallet changes protect MAIN and preserve a confirmed deactivation on retry", async () => {
+  const { AUDIT } = require("../dist/audit/admin/audit.service");
+  const { DeactivateWalletCommand } = require("../dist/exchange/admin/commands/deactivate-wallet.command");
+  const { RenameWalletCommand } = require("../dist/exchange/admin/commands/rename-wallet.command");
+  const actor = { id: 8 };
+  const operation_id = "123e4567-e89b-42d3-a456-000000000001";
+  const requests = [];
+  let operation;
+  /** Returns a matching stored operation when a request is replayed. */
+  const database = () => ({ where: () => ({ first: async () => operation }) });
+  const exchange = {
+    /** Supplies the current connection for eligibility checks. */
+    connection: async () => ({ revision: 1 }),
+    /** Returns the requested derivatives wallet without applying a mutation. */
+    request: async (_row, field, document, variables) => {
+      requests.push({ field, document, variables });
+      return { wallets: [{ wallet_id: "wallet", name: "Derivatives", type: "DERIVATIVES" }] };
+    },
+  };
+  const rename = (id) => new RenameWalletCommand(database, {}, exchange, actor, id, { operation_id, name: "New name" }).exec();
+  await assert.rejects(rename("MAIN"), { status: 400 });
+  await assert.rejects(new DeactivateWalletCommand(database, {}, exchange, actor, "MAIN", operation_id).exec(), { status: 400 });
+  assert.equal(requests.length, 0);
+  await assert.rejects(rename("wallet"), /personal wallets only/);
+  assert.deepEqual(requests, [{ field: "wallets", document: documents.WALLETS, variables: { wallet: "wallet" } }]);
+
+  operation = { id: operation_id, admin_id: actor.id, action: AUDIT.wallet_deactivated,
+    status: SUBMISSION.submitted, exchange_id: "wallet" };
+  assert.deepEqual(await new DeactivateWalletCommand(database, {}, exchange, actor, "wallet", operation_id).exec(),
+    { operation_id, status: "submitted", exchange_id: "wallet" });
+  assert.equal(requests.length, 1);
+});
+
+test("withdrawal fee estimates use the active route and quote the amount left after fees", async () => {
+  const { EstimateWithdrawalFeeCommand } = require("../dist/exchange/admin/commands/estimate-withdrawal-fee.command");
+  const calls = [];
+  const row = { id: 1 };
+  const exchange = {
+    /** Returns the same exchange revision for every request in the estimate. */
+    connection: async () => row,
+    /** Supplies a fixed fee with decimals that require exact subtraction. */
+    request: async (connection, field, document, variables) => {
+      assert.equal(connection, row);
+      if (field === "payments_routes") {
+        assert.deepEqual(variables, { kind: "crypto", route: "route" });
+        return [{ payment_route_id: "route", currency_id: "BTC", crypto_address_tag_type: "memo_id", is_active: "on" }];
+      }
+      assert.equal(field, "estimate_payment_fee");
+      assert.equal(document, documents.WITHDRAWAL_FEE);
+      calls.push(variables);
+      return 0.1;
+    },
+  };
+  const input = { kind: "crypto", payment_route_id: "route", amount: 0.3,
+    crypto_address: " address ", crypto_address_tag_value: "000123" };
+  assert.deepEqual(await new EstimateWithdrawalFeeCommand(exchange, input).exec(),
+    { amount: 0.3, fee_amount: 0.1, fee_currency_id: "BTC", total_debit: 0.4 });
+  assert.deepEqual(await new EstimateWithdrawalFeeCommand(exchange, { ...input, maximum: true }).exec(),
+    { amount: 0.2, fee_amount: 0.1, fee_currency_id: "BTC", total_debit: 0.3 });
+  /** Checks the exact destination and amount sent for each non-submitting quote. */
+  assert.deepEqual(calls, [0.3, 0.3, 0.2].map((amount) =>
+    ({ route: "route", amount, address: "address", tag_type: "memo_id", tag: "000123" })));
+});
+
+test("withdrawal MAX re-estimates a progressive fee and returns an amount that fits the balance", async () => {
+  const { EstimateWithdrawalFeeCommand } = require("../dist/exchange/admin/commands/estimate-withdrawal-fee.command");
+  const exchange = {
+    /** Returns the configured exchange used to quote the route. */
+    connection: async () => ({}),
+    /** Models a fiat fee of 1% rounded to cents. */
+    request: async (_row, field, _document, { amount }) => field === "payments_routes"
+      ? [{ payment_route_id: "route", currency_id: "USD", is_active: "on" }]
+      : Math.round(amount) / 100,
+  };
+  const estimate = await new EstimateWithdrawalFeeCommand(exchange, {
+    kind: "fiat", payment_route_id: "route", amount: 100, maximum: true,
+  }).exec();
+  assert.deepEqual(estimate, { amount: 99.01, fee_amount: 0.99, fee_currency_id: "USD", total_debit: 100 });
+});
+
 test("exchange proxy rejects credential destinations other than the configured HTTPS host", () => {
   assert.equal(exchangeUrl(url), url);
   assert.throws(() => exchangeUrl(url.replace("https:", "http:")), /EXCHANGE_URL_NOT_ALLOWED/);

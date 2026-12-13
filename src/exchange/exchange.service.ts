@@ -259,7 +259,14 @@ export class ExchangeService {
         const withdrawalBlocked = (field === "create_withdrawal_crypto" || field === "create_withdrawal_fiat") &&
           errors.some(({ message, extensions }) => extensions?.code === "GQL_ERR.PAYMENTS.UNSETTLED_MARGIN_DEBT" ||
             /^Withdrawal blocked: unsettled margin balance exists on one or more wallets(?: \([0-9a-f]+\))?$/i.test(message.trim()));
-        if (!signed || withdrawalBlocked || /graphql validation|cannot query field|unknown argument/i.test(message)) {
+        /** Recognizes known wallet rejections that happen before any wallet is created or reactivated. */
+        const walletRejected = ["create_wallet", "update_wallet", "deactivate_wallet"].includes(field) && errors.some(({ message, extensions }) =>
+          extensions?.code === "GQL_ERR.WALLETS.WALLET_TYPE_DISABLED" ||
+          /^(?:WALLET_NAME_ALREADY_(?:EXISTS|IN_USE)|(?:A )?wallet (?:with this name|name) already exists)$/i.test(message.trim()) ||
+          /^(?:(?:PERSONAL|DERIVATIVES) wallets are disabled|You cannot have more than \d+ (?:personal|derivatives) active wallets)$/i.test(message.trim()) ||
+          /^PERMS_GUARD_RESTRICT_(?:EMPTY|ABSENT (?:create|update|deactivate)_wallet)$/.test(message.trim()) ||
+          /^(?:WALLET_HAS_NON_ZERO_BALANCE|WALLET_ALREADY_DEACTIVATED|WALLET_NOT_FOUND|Wallet has non-zero balance\. Transfer all funds out before deactivating\.|Wallet is already deactivated|Wallet not found)$/i.test(message.trim()));
+        if (!signed || withdrawalBlocked || walletRejected || /graphql validation|cannot query field|unknown argument/i.test(message)) {
           throw new ExchangeError("EXCHANGE_REQUEST_REJECTED", false, diagnostic, upstreamMessage);
         }
         throw new ExchangeError("EXCHANGE_OUTCOME_UNKNOWN", true, diagnostic, upstreamMessage);

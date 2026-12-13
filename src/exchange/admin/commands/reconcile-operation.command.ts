@@ -18,7 +18,7 @@ export class ReconcileOperationCommand {
       throw new NotFoundException("OPERATION_NOT_FOUND");
     }
     const response = operationResponse(row);
-    if (response.status !== "unknown" || row.action === AUDIT.transfer) {
+    if (response.status !== "unknown" || (row.action !== AUDIT.withdrawal && row.action !== AUDIT.conversion)) {
       return response;
     }
     const withdrawal = row.action === AUDIT.withdrawal;

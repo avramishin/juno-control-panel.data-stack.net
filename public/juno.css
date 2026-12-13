@@ -3,43 +3,57 @@
 body:not([data-auth-page]) .dashboard-toast-stack {
   bottom: calc(var(--dashboard-taskbar-height) + max(16px, env(safe-area-inset-bottom)));
 }
-.app-shell { padding-block-end: var(--dashboard-taskbar-height); }
+.app-shell {
+  padding-inline: 0;
+  padding-block-end: var(--dashboard-taskbar-height);
+}
+.particles-background { width: 100%; height: 100%; }
+.particles-background + .app-shell { position: relative; background: transparent; }
 .topbar[data-layout="topbar"] {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr);
   gap: 0 12px;
+  min-height: 0;
+  padding-block: 6px;
 }
 .topbar[data-layout="topbar"] .brand,
 .juno-session button { white-space: nowrap; }
+.topbar[data-layout="topbar"] .brand { grid-area: 1 / 1; margin-inline-start: 12px; }
 .juno-topnav {
+  grid-area: 1 / 2;
   width: 100%;
   height: auto;
   min-width: 0;
   margin: 0;
+  padding-inline: 6px;
   flex-wrap: wrap;
   align-content: center;
+  justify-content: center;
+  border-top: 0;
 }
 .juno-topnav > a,
 .juno-topnav .asset-nav > summary { height: 36px; padding-inline: 6px; white-space: nowrap; }
 .juno-topnav > a.active::after,
 .juno-topnav .asset-nav.active > summary::after { inset-inline: 6px; }
 .juno-topnav .asset-nav { height: auto; }
-.juno-topnav .asset-nav-menu { inset-inline: auto 0; min-width: max-content; }
-.juno-session { display: flex; gap: .75rem; align-items: center; margin-inline-start: auto; font-size: .75rem; }
-@media (max-width: 1500px) {
+.juno-topnav .asset-nav-menu { inset-inline: 0 auto; min-width: max-content; }
+.juno-session { display: flex; grid-area: 1 / 3; gap: .75rem; align-items: center; justify-self: end; min-width: 0; max-width: calc(100% - 12px); margin-inline-end: 12px; font-size: .75rem; }
+.juno-session button { flex-shrink: 0; }
+@media (max-width: 720px) {
   .topbar[data-layout="topbar"] {
     grid-template-columns: minmax(0, 1fr) auto;
-    padding-block-start: 6px;
+    row-gap: 6px;
   }
   .juno-topnav {
     grid-column: 1 / -1;
     grid-row: 2;
     border-top: 1px solid var(--border);
   }
+  .juno-session { grid-column: 2; }
 }
 @media (max-width: 700px) {
   .juno-session > [data-session-email] { display: none; }
-  .juno-topnav .asset-nav-menu { inset-inline: 0 auto; }
+  .juno-topnav .asset-nav:last-child .asset-nav-menu { inset-inline: auto 0; }
 }
 .juno-home { min-height: 65vh; }
 .juno-taskbar {
@@ -475,6 +489,8 @@ main.dashboard-workspace {
   box-shadow: 0 10px 32px rgb(17 17 17 / 18%);
 }
 .dashboard-workspace > .juno-editor { --dashboard-dialog-width: 32rem; }
+.dashboard-workspace > .juno-invite-editor { --dashboard-dialog-width: 24rem; }
+.dashboard-workspace > :is(.juno-create-wallet-editor, .juno-wallet-editor) { --dashboard-dialog-width: 24rem; }
 .dashboard-workspace > dialog[data-window-editor] {
   max-height: calc(100dvh - var(--dashboard-menu-height, 68px) - var(--dashboard-taskbar-height) - 48px);
 }
@@ -484,6 +500,9 @@ main.dashboard-workspace {
 .juno-editor h2 { font-size: 14px; margin: 0; }
 .juno-editor-body { padding: 10px; }
 .juno-editor-body pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.juno-balance-summary { display: grid; align-content: start; gap: 7px; min-width: 0; }
+.juno-amount-with-max { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: end; align-self: start; gap: 6px; }
+.juno-amount-with-max > button { min-block-size: var(--form-control-height, 28px); }
 .juno-withdrawal-balance { display: grid; align-content: start; gap: 3px; min-width: 0; }
 .juno-withdrawal-balance-label { color: var(--muted); font-size: 11px; font-weight: 600; }
 .juno-withdrawal-balance-value {

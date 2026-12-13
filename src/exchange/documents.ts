@@ -23,8 +23,17 @@ export const LISTS = {
   }`,
 } as const;
 
-export const WALLETS = `query Wallets($pager: PagerInput) {
-  wallets(pager: $pager) { wallets { wallet_id name type } }
+export const WALLETS = `query Wallets($pager: PagerInput, $wallet: String) {
+  wallets(pager: $pager, wallet_id: $wallet) { wallets { wallet_id name type } }
+}`;
+export const CREATE_WALLET = `mutation CreateWallet($name: String!, $type: WalletType!) {
+  create_wallet(name: $name, type: $type) { wallet_id }
+}`;
+export const RENAME_WALLET = `mutation RenameWallet($wallet: String!, $name: String!) {
+  update_wallet(wallet_id: $wallet, name: $name) { wallet_id }
+}`;
+export const DEACTIVATE_WALLET = `mutation DeactivateWallet($wallet: String!) {
+  deactivate_wallet(wallet_id: $wallet) { wallet_id }
 }`;
 export const BALANCES = `query Balances($wallet: String!) {
   accounts_balances(wallet_id: $wallet) { currency_id free_balance exposed_balance total_balance }
@@ -41,10 +50,15 @@ export const INSTRUMENTS = `query Instruments($page: Int, $limit: Int!) {
 export const TICKERS = `subscription Tickers($ids: [String!]) {
   instrument_price(instrument_ids: $ids, throttle_ms: 1000) { instrument_id ask bid price_24h_change ts }
 }`;
-export const ROUTES = `query Routes($pager: PagerInput, $kind: CurrencyType, $route: String) {
+export const ROUTES = `query Routes($pager: PagerInput, $kind: CurrencyType, $route: String, $include_meta: Boolean! = false) {
   payments_routes(pager: $pager, currency_type: $kind, payment_route_id: $route) {
     payment_route_id name currency_id crypto_network crypto_address_tag_type is_active withdrawal_enabled
+    meta @include(if: $include_meta)
   }
+}`;
+export const WITHDRAWAL_FEE = `mutation WithdrawalFee($route: String!, $amount: Float!, $address: String, $tag_type: CryptoAddressTagType, $tag: String) {
+  estimate_payment_fee(payment_route_id: $route, type: withdrawal, amount: $amount, crypto_address: $address,
+    crypto_address_tag_type: $tag_type, crypto_address_tag_value: $tag)
 }`;
 export const QUOTE = `mutation Quote($source: String!, $target: String!, $sellAmount: Float, $buyAmount: Float, $reference: String) {
   create_conversion_quote(source_currency_id: $source, target_currency_id: $target,
@@ -59,13 +73,13 @@ export const CONVERSION = `mutation Conversion($quote: String!, $wallet: String,
 export const TRANSFER = `mutation Transfer($from: String!, $to: String!, $currency: String!, $amount: Float!) {
   create_wallet_transfer(from_wallet_id: $from, to_wallet_id: $to, currency_id: $currency, amount: $amount) { transfer_id }
 }`;
-export const CRYPTO_WITHDRAWAL = `mutation Crypto($route: String, $wallet: String!, $amount: Float!, $address: String!, $tag_type: CryptoAddressTagType, $tag: String, $totp: String, $reference: String) {
+export const CRYPTO_WITHDRAWAL = `mutation Crypto($route: String, $wallet: String!, $amount: Float!, $address: String!, $tag_type: CryptoAddressTagType, $tag: String, $totp: String, $reference: String, $fees_included: ToggleSwitch = on) {
   create_withdrawal_crypto(payment_route_id: $route, wallet_id: $wallet, amount: $amount, crypto_address: $address,
-    crypto_address_tag_type: $tag_type, crypto_address_tag_value: $tag, mfa_token: $totp, reference: $reference) { payment_id }
+    crypto_address_tag_type: $tag_type, crypto_address_tag_value: $tag, mfa_token: $totp, reference: $reference, fees_included: $fees_included) { payment_id }
 }`;
-export const FIAT_WITHDRAWAL = `mutation Fiat($route: String, $wallet: String!, $amount: Float!, $properties: [FiatDepositPropertyInput!]!, $totp: String, $reference: String) {
+export const FIAT_WITHDRAWAL = `mutation Fiat($route: String, $wallet: String!, $amount: Float!, $properties: [FiatDepositPropertyInput!]!, $totp: String, $reference: String, $fees_included: ToggleSwitch = on) {
   create_withdrawal_fiat(payment_route_id: $route, wallet_id: $wallet, amount: $amount,
-    properties: $properties, mfa_token: $totp, reference: $reference) { payment_id }
+    properties: $properties, mfa_token: $totp, reference: $reference, fees_included: $fees_included) { payment_id }
 }`;
 export const RECONCILE_PAYMENT = `query FindWithdrawal($reference: String) {
   payments(reference: $reference, pager: {limit: 2}) { payment_id }

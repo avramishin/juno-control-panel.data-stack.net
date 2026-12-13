@@ -52,7 +52,9 @@
       }
     });
     document.addEventListener("click", openWorkWindow);
-    enableMenuDismissal(topbar.querySelector(".asset-nav"));
+    for (const menu of topbar.querySelectorAll(".asset-nav")) {
+      enableMenuDismissal(menu);
+    }
   }
 
   /** Dismisses the navigation disclosure when the user clicks outside or presses Escape inside. */
@@ -102,4 +104,5 @@
   }
 
   window.layoutReady = initializeLayout();
+  void import("/js/particles-background.js");
 })();

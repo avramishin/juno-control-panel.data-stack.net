@@ -13,17 +13,15 @@ import { ListAccountTransactionsCommand, type AccountTransactionsPage } from "./
 import { ReconcileOperationCommand } from "./commands/reconcile-operation.command";
 import { operationResponse, SubmitOperationCommand, type OperationRow } from "./commands/submit-operation.command";
 import { exchangeDateRange } from "./exchange-date-range";
-
-interface Route {
-  payment_route_id: string;
-  name: string;
-  currency_id: string;
-  crypto_network?: string;
-  crypto_address_tag_type?: string;
-  is_active: string;
-  withdrawal_enabled: string;
-}
-interface Wallet { wallet_id: string; name: string; type: string }
+import { EstimateWithdrawalFeeCommand, type WithdrawalFeeEstimate } from "./commands/estimate-withdrawal-fee.command";
+import { WithdrawalFeeDto } from "./dto/withdrawal-fee.dto";
+import { requireWithdrawalRoute, type WithdrawalRoute } from "./withdrawal-route";
+import { CreateWalletCommand } from "./commands/create-wallet.command";
+import { CreateWalletDto } from "./dto/create-wallet.dto";
+import { DeactivateWalletCommand } from "./commands/deactivate-wallet.command";
+import { RenameWalletCommand } from "./commands/rename-wallet.command";
+import { DeactivateWalletDto, RenameWalletDto, WalletIdDto } from "./dto/wallet-change.dto";
+import type { Wallet } from "./wallet-change";
 interface Quote {
   conversion_quote_id: string;
   source_currency_id: string;
@@ -107,6 +105,24 @@ export class ExchangeAdminController {
     return { items };
   }
 
+  /** Creates a wallet for the configured trader account. */
+  @Access("trade") @Post("wallets")
+  createWallet(@Req() req: AdminRequest, @Body() input: CreateWalletDto) {
+    return new CreateWalletCommand(this.audit, this.exchange, req.actor, input).exec();
+  }
+
+  /** Renames an existing personal wallet on the configured trader account. */
+  @Access("trade") @Post("wallets/:wallet_id/rename")
+  renameWallet(@Req() req: AdminRequest, @Param() { wallet_id }: WalletIdDto, @Body() input: RenameWalletDto) {
+    return new RenameWalletCommand(this.database, this.audit, this.exchange, req.actor, wallet_id, input).exec();
+  }
+
+  /** Deactivates an existing wallet on the configured trader account. */
+  @Access("trade") @Post("wallets/:wallet_id/deactivate")
+  deactivateWallet(@Req() req: AdminRequest, @Param() { wallet_id }: WalletIdDto, @Body() input: DeactivateWalletDto) {
+    return new DeactivateWalletCommand(this.database, this.audit, this.exchange, req.actor, wallet_id, input.operation_id).exec();
+  }
+
   /** Reads the selected wallet's available and total balance. */
   @Get("balances")
   async balances(@Query() input: BalanceDto) {
@@ -127,7 +143,7 @@ export class ExchangeAdminController {
     const items = [];
     for (const kind of ["crypto", "fiat"]) {
       for (let offset = 0; offset < 1000; offset += 50) {
-        const routes = await this.exchange.request<Route[]>(row, "payments_routes", ROUTES, { kind, pager: { limit: 50, offset } });
+        const routes = await this.exchange.request<WithdrawalRoute[]>(row, "payments_routes", ROUTES, { kind, pager: { limit: 50, offset } });
         items.push(...routes.filter((route) => route.is_active === "on" && route.withdrawal_enabled !== "off")
           .map((route) => ({ ...route, kind })));
         if (routes.length < 50) {
@@ -136,6 +152,12 @@ export class ExchangeAdminController {
       }
     }
     return { items, payments_mfa: !!row.payments_mfa };
+  }
+
+  /** Estimates a withdrawal fee without submitting a payment. */
+  @Access("trade") @Post("withdrawal-fees")
+  withdrawalFee(@Body() input: WithdrawalFeeDto): Promise<WithdrawalFeeEstimate> {
+    return new EstimateWithdrawalFeeCommand(this.exchange, input).exec();
   }
 
   /** Creates a quote the current operator can confirm before its exchange expiration. */
@@ -205,18 +227,14 @@ export class ExchangeAdminController {
     if (row.payments_mfa && !input.trader_totp) {
       throw new BadRequestException("TRADER_AUTHENTICATOR_REQUIRED");
     }
-    const routes = await this.exchange.request<Route[]>(row, "payments_routes", ROUTES, { kind: input.kind, route: input.payment_route_id });
-    const route = routes.find((option) => option.payment_route_id === input.payment_route_id &&
-      option.is_active === "on" && option.withdrawal_enabled !== "off");
-    if (!route) {
-      throw new BadRequestException("WITHDRAWAL_ROUTE_UNAVAILABLE");
-    }
+    const route = await requireWithdrawalRoute(this.exchange, row, input.kind, input.payment_route_id);
     const variables: Record<string, unknown> = {
       route: route.payment_route_id, wallet: input.wallet_id, amount: input.amount,
       totp: input.trader_totp, reference: input.operation_id,
+      fees_included: input.fees_included,
     };
     if (input.kind === "crypto") {
-      if (!input.crypto_address?.trim() || (route.crypto_address_tag_type && !input.crypto_address_tag_value)) {
+      if (!input.crypto_address?.trim() || (route.crypto_address_tag_type && !input.crypto_address_tag_value?.trim())) {
         throw new BadRequestException("CRYPTO_DESTINATION_REQUIRED");
       }
       Object.assign(variables, { address: input.crypto_address, tag_type: route.crypto_address_tag_type, tag: input.crypto_address_tag_value });
