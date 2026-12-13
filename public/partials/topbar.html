@@ -6,10 +6,15 @@
   <a href="/dashboard/conversions" data-open-window="conversions"><i class="nav-icon icon-conversions" aria-hidden="true"></i>Conversions</a>
   <a href="/dashboard/closed-orders" data-open-window="closed-orders"><i class="nav-icon icon-operations" aria-hidden="true"></i>Closed orders</a>
   <a href="/dashboard/tickers" data-open-window="tickers"><i class="nav-icon icon-market" aria-hidden="true"></i>Spot prices</a>
-  <a href="/dashboard/administrators" data-open-window="administrators" data-manage hidden><i class="nav-icon icon-users" aria-hidden="true"></i>Administrators</a>
-  <a href="/dashboard/invites" data-open-window="invites" data-manage hidden><i class="nav-icon icon-references" aria-hidden="true"></i>Invitations</a>
-  <a href="/dashboard/exchange" data-open-window="exchange" data-manage hidden><i class="nav-icon icon-settings" aria-hidden="true"></i>Exchange connection</a>
-  <a href="/dashboard/audit" data-open-window="audit"><i class="nav-icon icon-clock" aria-hidden="true"></i>Audit History</a>
+  <details class="asset-nav">
+    <summary><i class="section-icon icon-settings" aria-hidden="true"></i>Administration<i class="section-icon icon-next asset-nav-chevron" aria-hidden="true"></i></summary>
+    <div class="asset-nav-menu">
+      <a href="/dashboard/administrators" data-open-window="administrators" data-manage hidden><i class="section-icon icon-users" aria-hidden="true"></i>Administrators</a>
+      <a href="/dashboard/invites" data-open-window="invites" data-manage hidden><i class="section-icon icon-references" aria-hidden="true"></i>Invitations</a>
+      <a href="/dashboard/exchange" data-open-window="exchange" data-manage hidden><i class="section-icon icon-settings" aria-hidden="true"></i>Exchange connection</a>
+      <a href="/dashboard/audit" data-open-window="audit"><i class="section-icon icon-clock" aria-hidden="true"></i>Audit History</a>
+    </div>
+  </details>
 </nav>
 <div class="juno-session"><span data-session-email></span>
   <button type="button" class="ghost-button" data-logout><i class="button-icon icon-lock" aria-hidden="true"></i>Sign out</button>

@@ -31,6 +31,9 @@
       const is_current = link_path === current_path;
       const contains_page = link_path !== "/" && current_path.startsWith(`${link_path}/`);
       link.classList.toggle("active", is_current || contains_page);
+      if (is_current || contains_page) {
+        link.closest(".asset-nav")?.classList.add("active");
+      }
       if (is_current) {
         link.setAttribute("aria-current", "page");
       }
@@ -49,7 +52,25 @@
       }
     });
     document.addEventListener("click", openWorkWindow);
+    enableMenuDismissal(topbar.querySelector(".asset-nav"));
+  }
 
+  /** Dismisses the navigation disclosure when the user clicks outside or presses Escape inside. */
+  function enableMenuDismissal(menu) {
+    /** Closes the menu without moving focus from the clicked control. */
+    document.addEventListener("click", (event) => {
+      if (menu.open && !menu.contains(event.target)) {
+        menu.open = false;
+      }
+    });
+    /** Returns keyboard focus to the disclosure when Escape closes it. */
+    menu.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && menu.open) {
+        event.preventDefault();
+        menu.open = false;
+        menu.querySelector("summary").focus();
+      }
+    });
   }
 
   /** Opens work-window links in the dashboard and preserves native modified-click behavior. */

@@ -19,8 +19,12 @@ body:not([data-auth-page]) .dashboard-toast-stack {
   flex-wrap: wrap;
   align-content: center;
 }
-.juno-topnav a { height: 36px; padding-inline: 6px; white-space: nowrap; }
-.juno-topnav a.active::after { inset-inline: 6px; }
+.juno-topnav > a,
+.juno-topnav .asset-nav > summary { height: 36px; padding-inline: 6px; white-space: nowrap; }
+.juno-topnav > a.active::after,
+.juno-topnav .asset-nav.active > summary::after { inset-inline: 6px; }
+.juno-topnav .asset-nav { height: auto; }
+.juno-topnav .asset-nav-menu { inset-inline: auto 0; min-width: max-content; }
 .juno-session { display: flex; gap: .75rem; align-items: center; margin-inline-start: auto; font-size: .75rem; }
 @media (max-width: 1500px) {
   .topbar[data-layout="topbar"] {
@@ -35,6 +39,7 @@ body:not([data-auth-page]) .dashboard-toast-stack {
 }
 @media (max-width: 700px) {
   .juno-session > [data-session-email] { display: none; }
+  .juno-topnav .asset-nav-menu { inset-inline: 0 auto; }
 }
 .juno-home { min-height: 65vh; }
 .juno-taskbar {
@@ -95,6 +100,7 @@ body:not([data-auth-page]) .dashboard-toast-stack {
 }
 [data-auth-page] .login-shell { width: min(100%, 32rem); }
 [data-auth-page="login"] .login-shell { width: min(100%, 16rem); }
+[data-auth-page="invite"] .login-shell { width: min(100%, 24rem); }
 [data-auth-page="setup"] .login-shell { width: min(100%, 38rem); }
 .juno-auth-card {
   width: 100%;
@@ -194,7 +200,7 @@ body:not([data-auth-page]) .dashboard-toast-stack {
 .juno-form label, .juno-toolbar label { display: grid; gap: 3px; min-width: 0; }
 .juno-form label { color: var(--muted); font-size: 11px; font-weight: 600; }
 .juno-form > button { justify-self: start; }
-:is([data-auth-page="login"], [data-auth-page="setup"]) .juno-form > button { justify-self: end; }
+[data-auth-page] .juno-form > button { justify-self: end; }
 .juno-form input, .juno-form select, .juno-form textarea,
 .juno-toolbar input, .juno-toolbar select {
   width: 100%;
