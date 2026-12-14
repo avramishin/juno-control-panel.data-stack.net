@@ -6,6 +6,7 @@ import { Access } from "../../auth/admin/roles";
 import type { AdminRequest } from "../../auth/admin/admin-session.guard";
 import { AuditService } from "../../audit/admin/audit.service";
 import { ExchangeService } from "../exchange.service";
+import { exchangeEnvironmentChoices, exchangeEnvironmentForUrl } from "../environments";
 import { BALANCES, CONVERSION, CRYPTO_WITHDRAWAL, FIAT_WITHDRAWAL, LISTS, QUOTE, ROUTES, TRANSFER, WALLETS } from "../documents";
 import { BalanceDto, ConversionDto, ConversionQuoteDto, DateRangeListDto, ExchangeDto, ListDto, PaymentListDto, TransferDto, WithdrawalDto } from "./dto/exchange.dto";
 import { AccountTransactionListDto } from "./dto/account-transaction-list.dto";
@@ -53,7 +54,12 @@ export class ExchangeAdminController {
   @Get("exchange")
   async settings() {
     const { name, graphql_url, payments_mfa } = await this.exchange.connection();
-    return { name, graphql_url, payments_mfa: !!payments_mfa };
+    const environment = exchangeEnvironmentForUrl(graphql_url);
+    const environments = exchangeEnvironmentChoices();
+    /** Displays the server host for legacy connections outside the preset list. */
+    const environment_label = environments.find(({ id }) => id === environment)?.label ?? new URL(graphql_url).host;
+    return { name, graphql_url, payments_mfa: !!payments_mfa,
+      environment, environment_label, environments };
   }
 
   /** Validates and rotates trader credentials. */

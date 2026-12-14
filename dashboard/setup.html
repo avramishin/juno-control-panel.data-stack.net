@@ -34,8 +34,11 @@
         </ol>
         <form method="post" class="juno-form juno-form-columns" data-auth-step="exchange">
           <p class="juno-setup-instructions">Enter the API credentials for the trader account that Juno will manage.</p>
-          <label class="juno-wide-field">Exchange name <input name="name" value="Vakotrade" maxlength="100" required></label>
-          <label class="juno-wide-field">GraphQL URL <input name="graphql_url" type="url" value="https://vakotrade.cryptosrvc-dev.com/graphql" required></label>
+          <label class="juno-wide-field">Environment
+            <select name="environment" required disabled>
+              <option value="">Loading environments…</option>
+            </select>
+          </label>
           <label>Trader API key <input name="api_key" type="password" autocomplete="off" maxlength="512" aria-describedby="setup-ip-allowlist" required></label>
           <label>Trader API secret <input name="api_secret" type="password" autocomplete="off" maxlength="512" required></label>
           <section class="juno-setup-allowlist juno-wide-field" aria-labelledby="setup-ip-heading">
@@ -48,7 +51,7 @@
             </p>
             <p class="juno-setup-public-ip" data-setup-public-ip role="status">Looking up Juno's public IPv4 and IPv6…</p>
           </section>
-          <button type="submit" class="primary-button">Check exchange connection</button>
+          <button type="submit" class="primary-button" disabled>Check exchange connection</button>
         </form>
         <form method="post" class="juno-form juno-form-columns" data-auth-step="account" hidden>
           <p class="juno-setup-instructions">Create the first super administrator. On the next step, scan a QR code to set up MFA.</p>
@@ -71,6 +74,7 @@
     </section>
   </main>
   <script src="/js/dashboard-toast.js" defer></script>
+  <script src="/js/icon-select.js" defer></script>
   <script src="/js/access.js" defer></script>
 </body>
 </html>

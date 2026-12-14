@@ -8,6 +8,7 @@ import { DATABASE } from "../database/database.module";
 import { AuditService } from "../audit/admin/audit.service";
 import type { Actor } from "../auth/admin/admin-session.service";
 import type { ExchangeDto } from "./admin/dto/exchange.dto";
+import { EXCHANGE_ENVIRONMENTS, exchangeEnvironmentForUrl } from "./environments";
 import { connectionDiagnostic, describeConnectionFailure, exchangeMessages, type ConnectionDiagnostic } from "./connection-diagnostics";
 
 export interface ConnectionRow {
@@ -41,6 +42,9 @@ export function exchangeUrl(value: string): string {
   } catch {
     throw new BadRequestException("INVALID_EXCHANGE_URL");
   }
+  if (exchangeEnvironmentForUrl(parsed.href)) {
+    return parsed.href;
+  }
   const hosts = (process.env.EXCHANGE_ALLOWED_HOSTS ?? "vakotrade.cryptosrvc-dev.com").split(",")
     .map((host) => host.trim().toLowerCase());
   if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash ||
@@ -64,11 +68,13 @@ export class ExchangeService {
 
   /** Verifies credentials and reads the exchange identity and withdrawal MFA setting. */
   async validate(input: ExchangeDto): Promise<Omit<ConnectionRow, "id" | "revision">> {
-    const graphql_url = exchangeUrl(input.graphql_url);
-    const name = input.name.trim();
-    if (!name) {
-      throw new BadRequestException("EXCHANGE_NAME_REQUIRED");
+    /** Resolves the selected environment to a fixed server-owned endpoint. */
+    const environment = EXCHANGE_ENVIRONMENTS.find(({ id }) => id === input.environment);
+    if (!environment) {
+      throw new BadRequestException("INVALID_EXCHANGE_ENVIRONMENT");
     }
+    const graphql_url = environment.url;
+    const name = environment.label;
     const check = { check_id: randomUUID(), exchange_origin: new URL(graphql_url).origin };
     /** Redacts candidate credentials from errors after sign-in as well. */
     const credentials = () => [input.api_key, input.api_secret];
@@ -136,14 +142,15 @@ export class ExchangeService {
       if (!changed) {
         throw new ConflictException("EXCHANGE_CONFIGURATION_CHANGED");
       }
-      const summary = current.name === verified.name
+      const summary = current.graphql_url === verified.graphql_url
         ? `Verified and replaced the connection settings for ${verified.name}.`
-        : `Renamed the exchange from ${current.name} to ${verified.name} and replaced its connection settings.`;
+        : `Verified and switched the exchange connection to ${verified.name}.`;
       await this.audit.append(trx, actor, "exchange_changed", summary, {
         before: { name: current.name, graphql_url: current.graphql_url },
         after: { name: verified.name, graphql_url: verified.graphql_url },
       });
-      return { name: verified.name, graphql_url: verified.graphql_url, payments_mfa: !!verified.payments_mfa };
+      return { name: verified.name, graphql_url: verified.graphql_url, environment: input.environment,
+        environment_label: verified.name, payments_mfa: !!verified.payments_mfa };
     });
   }
 

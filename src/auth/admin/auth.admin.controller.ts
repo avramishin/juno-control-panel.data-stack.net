@@ -6,6 +6,7 @@ import { DATABASE } from "../../database/database.module";
 import { AuditService } from "../../audit/admin/audit.service";
 import { ExchangeService } from "../../exchange/exchange.service";
 import { ExchangeDto } from "../../exchange/admin/dto/exchange.dto";
+import { exchangeEnvironmentChoices } from "../../exchange/environments";
 import { AdminSessionService, ENROLLMENT } from "./admin-session.service";
 import type { AdminRequest } from "./admin-session.guard";
 import { Access } from "./roles";
@@ -84,6 +85,15 @@ export class SetupAdminController {
       throw new NotFoundException();
     }
     return this.publicIp.resolve();
+  }
+
+  /** Lists the exchange environments available during initial setup. */
+  @Get("environments") @Header("Cache-Control", "no-store")
+  async environments() {
+    if (await hasAdministrators(this.database)) {
+      throw new NotFoundException();
+    }
+    return { items: exchangeEnvironmentChoices() };
   }
 
   /** Checks the trader key before the user proceeds to enrollment. */

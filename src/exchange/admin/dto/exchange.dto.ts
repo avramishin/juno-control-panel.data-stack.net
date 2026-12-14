@@ -1,11 +1,11 @@
 import { Type } from "class-transformer";
+import { EXCHANGE_ENVIRONMENTS, type ExchangeEnvironment } from "../../environments";
 import {
   IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested, ArrayMaxSize,
 } from "class-validator";
 
 export class ExchangeDto {
-  @IsString() @Length(1, 100) name!: string;
-  @IsString() @Length(1, 1024) graphql_url!: string;
+  @IsIn(EXCHANGE_ENVIRONMENTS.map(({ id }) => id)) environment!: ExchangeEnvironment;
   @IsString() @Length(1, 512) api_key!: string;
   @IsString() @Length(1, 512) api_secret!: string;
 }

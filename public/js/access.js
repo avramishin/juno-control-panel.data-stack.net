@@ -11,6 +11,29 @@
   let exchange;
   let enrollment;
 
+  /** Loads the fixed environment choices before enabling the exchange step. */
+  async function loadSetupEnvironments() {
+    const form = forms[0];
+    const environment = form.elements.namedItem("environment");
+    const button = form.querySelector('button[type="submit"]');
+    try {
+      const response = await fetch("/admin/setup/environments", { cache: "no-store" });
+      if (!response.ok) {
+        throw new Error("Could not load exchange environments. Reload the page to try again.");
+      }
+      const { items } = await response.json();
+      const select = window.DashboardIconSelect;
+      /** Uses the exchange label returned by the server and submits its identifier. */
+      environment.replaceChildren(...items.map(({ id, label }) => select.option(label, id, "icon-globe")));
+      environment.disabled = false;
+      select.enhance(environment);
+      button.disabled = false;
+    } catch (error) {
+      environment.options[0].textContent = "Environments unavailable";
+      window.DashboardToast.error(error.message);
+    }
+  }
+
   /** Displays the server addresses beside the trader credentials during bootstrap. */
   async function loadSetupPublicIp() {
     const status = document.querySelector("[data-setup-public-ip]");
@@ -244,6 +267,7 @@
   }
 
   if (page === "setup") {
+    void loadSetupEnvironments();
     void loadSetupPublicIp();
   }
   if (page === "invite") {

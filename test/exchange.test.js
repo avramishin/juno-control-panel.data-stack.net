@@ -176,6 +176,26 @@ test("exchange proxy rejects credential destinations other than the configured H
   assert.throws(() => exchangeUrl(url.replace("://", "://user:secret@")), /EXCHANGE_URL_NOT_ALLOWED/);
 });
 
+test("exchange configuration accepts only preset identifiers and recognizes persisted endpoints", async () => {
+  const { ValidationPipe } = require("@nestjs/common");
+  const { ExchangeDto } = require("../dist/exchange/admin/dto/exchange.dto");
+  const { EXCHANGE_ENVIRONMENTS, exchangeEnvironmentForUrl } = require("../dist/exchange/environments");
+  const pipe = new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true });
+  const credentials = { api_key: "fixture-key", api_secret: "fixture-secret" };
+  /** Applies the REST body validation shared by both connection forms. */
+  const validate = (input) => pipe.transform({ ...credentials, ...input }, { type: "body", metatype: ExchangeDto });
+  for (const { id, url: endpoint } of EXCHANGE_ENVIRONMENTS) {
+    assert.equal((await validate({ environment: id })).environment, id);
+    assert.equal(exchangeUrl(endpoint), endpoint);
+    assert.equal(exchangeEnvironmentForUrl(endpoint), id);
+  }
+  assert.equal(exchangeEnvironmentForUrl("https://legacy.example.test/graphql"), null);
+  await assert.rejects(validate({ graphql_url: url }), { status: 400 });
+  await assert.rejects(validate({ environment: "unknown" }), { status: 400 });
+  await assert.rejects(validate({ environment: "dev", graphql_url: url }), { status: 400 });
+  await assert.rejects(validate({ environment: "dev", name: "Custom name" }), { status: 400 });
+});
+
 test("checks the trader account and signs the actual GraphQL body for financial submissions", async (t) => {
   const service = new ExchangeService({}, key, {});
   const seen = [];
@@ -198,8 +218,10 @@ test("checks the trader account and signs the actual GraphQL body for financial 
     }
     return result({ create_withdrawal_crypto: { payment_id: "p1" } });
   });
-  const verified = await service.validate({ name: " Exchange ", graphql_url: url, api_key: "trader-key", api_secret: "trader-secret" });
-  assert.equal(verified.name, "Exchange");
+  const verified = await service.validate({ environment: "nexus_uat", api_key: "trader-key", api_secret: "trader-secret" });
+  assert.equal(verified.graphql_url, "https://vakotrade-nexus-uat.cryptosrvc.com/graphql");
+  assert.equal(String(seen[0].destination), verified.graphql_url);
+  assert.equal(verified.name, "NEXUS UAT");
   assert.equal(verified.trader_id, "one-trader");
   assert.equal(verified.payments_mfa, 1);
   assert.notEqual(verified.api_key_encrypted, "trader-key");
@@ -227,7 +249,7 @@ test("connection checks give the operator a safe reason and matching log referen
   const { Logger } = require("@nestjs/common");
   const logged = t.mock.method(Logger.prototype, "error", () => {});
   const warn = t.mock.method(Logger.prototype, "warn", () => {});
-  const fixture = { name: "Exchange", graphql_url: url, api_key: "fixture-private-key", api_secret: "fixture-private-secret" };
+  const fixture = { environment: "dev", api_key: "fixture-private-key", api_secret: "fixture-private-secret" };
   const secretToken = "fixture-private-session";
   let scenario = "invalid_secret";
   t.mock.method(globalThis, "fetch", async (_destination, init) => {

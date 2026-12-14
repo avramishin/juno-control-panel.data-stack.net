@@ -43,6 +43,7 @@
       link.hidden = admin.role !== "super_admin";
     }
     topbar.querySelector("[data-session-email]").textContent = admin.email;
+    void showExchangeEnvironment(topbar.querySelector("[data-exchange-environment]"));
     topbar.querySelector("[data-logout]").addEventListener("click", async () => {
       try {
         await window.AdminSession.api("/admin/auth/logout", { method: "POST" });
@@ -54,6 +55,31 @@
     document.addEventListener("click", openWorkWindow);
     for (const menu of topbar.querySelectorAll(".asset-nav")) {
       enableMenuDismissal(menu);
+    }
+  }
+
+  /** Shows the saved exchange environment and applies confirmed changes in this tab. */
+  async function showExchangeEnvironment(badge) {
+    let updated = false;
+
+    /** Displays the server's environment label as text. */
+    function render(label) {
+      badge.textContent = label;
+      badge.hidden = !label;
+    }
+
+    /** Keeps a successful save ahead of the initial settings response. */
+    document.addEventListener("juno-exchange-updated", (event) => {
+      updated = true;
+      render(event.detail);
+    });
+    try {
+      const { environment_label } = await window.AdminSession.api("/admin/v1/exchange");
+      if (!updated) {
+        render(environment_label ?? "");
+      }
+    } catch {
+      // The signed-in controls remain usable if settings cannot be read.
     }
   }
 

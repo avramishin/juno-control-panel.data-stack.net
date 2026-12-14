@@ -22,8 +22,8 @@ const columns = {
     ["price", "Price", "number"], ["status", "Status", "", orderStatusBadge]],
   tickers: [["name", "Symbol", "label"], ["ask", "Ask", "number"], ["bid", "Bid", "number"], ["spread", "Spread", "number"],
     ["price_24h_change", "24h change", "number", tickerChange], ["ts", "Updated (UTC)"]],
-  admins: [["email", "Email", "label"], ["role", "Role"], ["active", "Status"], ["created_at", "Created (UTC)"]],
-  invites: [["email", "Email", "label"], ["role", "Role"], ["expires_at", "Expires (UTC)"]],
+  admins: [["email", "Email", "label"], ["role", "Role", "", roleLabel], ["active", "Status"], ["created_at", "Created (UTC)"]],
+  invites: [["email", "Email", "label"], ["role", "Role", "", roleLabel], ["expires_at", "Expires (UTC)"]],
   audit: [["occurred_at", "Time (UTC)"], ["admin_email", "Administrator", "label"], ["ip_address", "IP address"],
     ["action", "Action"], ["summary", "Change", "audit-change"]],
 };
@@ -178,6 +178,13 @@ function display(value, key) {
     return Number.isNaN(utc.getTime()) ? String(value) : window.DashboardDateRange.formatUtcDate(utc);
   }
   return String(value);
+}
+
+/** Displays the same role label used by the role selector. */
+function roleLabel(value) {
+  /** Matches the role identifier returned by the API. */
+  const choice = roles.find(([id]) => id === value);
+  return choice?.[1] ?? display(value, "role").replaceAll("_", " ");
 }
 
 /** Formats ticker changes with a visible sign and a row color for gains and losses. */
@@ -2155,8 +2162,12 @@ async function exchange(parent) {
   const current = await api("/admin/v1/exchange");
   const form = node("form", "juno-form juno-form-columns");
   form.id = "exchange-connection-form";
-  const name = field("name", "Exchange name", { value: current.name, maxLength: 100, className: "juno-wide-field" });
-  const url = field("graphql_url", "GraphQL URL", { value: current.graphql_url, type: "url", maxLength: 1024, className: "juno-wide-field" });
+  /** Uses server-provided labels and keeps the submitted values as environment identifiers. */
+  const choices = current.environments.map(({ id, label }) => [id, label, "icon-globe"]);
+  const environment = field("environment", "Environment", {
+    choices: [["", "Select an environment", "icon-globe"], ...choices], className: "juno-wide-field",
+  });
+  environment.input.value = current.environment ?? "";
   const key = field("api_key", "Trader API key", { type: "password", maxLength: 512 });
   const secret = field("api_secret", "Trader API secret", { type: "password", maxLength: 512 });
   const status = node("p", "juno-status");
@@ -2167,12 +2178,14 @@ async function exchange(parent) {
   const actions = node("div", "juno-actions-primary");
   actions.append(submit);
   footer.append(actions);
-  form.append(name.wrapper, url.wrapper, key.wrapper, secret.wrapper, status);
+  form.append(environment.wrapper, key.wrapper, secret.wrapper, status);
   parent.append(form);
   parent.after(footer);
+  enhance(environment);
   /** Verifies the new credentials and clears the credential fields after acceptance. */
   onSubmit(form, status, submit, async (input) => {
-    await api("/admin/v1/exchange", { method: "PUT", body: input });
+    const saved = await api("/admin/v1/exchange", { method: "PUT", body: input });
+    document.dispatchEvent(new CustomEvent("juno-exchange-updated", { detail: saved.environment_label }));
     key.input.value = secret.input.value = "";
     window.DashboardToast.success("Exchange connection updated");
   });
